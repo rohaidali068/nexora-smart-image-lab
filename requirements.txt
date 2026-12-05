@@ -1,0 +1,5 @@
+streamlit
+pillow
+opencv-python-headless
+numpy
+onnxruntime
