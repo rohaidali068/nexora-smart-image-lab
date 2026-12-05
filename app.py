@@ -261,9 +261,15 @@ if "initialized" not in st.session_state:
 
 # default values of the sidebar controls
 DEFAULTS = {
-    "k_mode": config.SMART_MODE, "k_strength": 60, "k_size": "4K Ultra HD",
-    "k_face": True, "k_glow": 45, "k_hl": 50, "k_viv": 50, "k_clar": 60,
-    "k_ai": False, "k_ai_model": DEFAULT_MODEL,
+    "k_mode": config.SMART_MODE,
+    "k_strength": 60,
+    "k_size": "4K Ultra HD",
+    "k_face": True,
+    "k_hl": 50,
+    "k_viv": 50,
+    "k_clar": 60,
+    "k_ai": False,
+    "k_ai_model": DEFAULT_MODEL,
 }
 for _k, _v in DEFAULTS.items():
     st.session_state.setdefault(_k, _v)
@@ -328,16 +334,18 @@ def history_thumb(path_str, mtime):
 
 
 def apply_recommended():
-    """Button callback: copy the analysis recommendations into the sidebar controls."""
+    """Copy analysis recommendations into sidebar controls."""
     info = st.session_state.get("analysis")
+
     if not info:
         return
+
     rec = info["recommended"]
+
     st.session_state.k_mode = rec["mode"]
     st.session_state.k_strength = rec["strength"]
     st.session_state.k_size = rec["size"]
     st.session_state.k_face = rec["faces"]
-    st.session_state.k_glow = rec["face_glow"]
     st.session_state.k_hl = rec["highlights"]
     st.session_state.k_viv = rec["vividness"]
     st.session_state.k_clar = rec["clarity"]
@@ -748,8 +756,7 @@ with st.sidebar:
     )
 
     with st.expander("🎛️ Fine-tune"):
-        st.slider("Face brightness", 0, 100, key="k_glow",
-                  help="Makes faces brighter and cleaner. Natural skin tone is kept.")
+        
         st.slider("Highlights", 0, 100, key="k_hl", help="Makes bright areas glow and pop.")
         st.slider("Color richness", 0, 100, key="k_viv")
         st.slider("Zoom clarity (detail)", 0, 100, key="k_clar",
@@ -783,10 +790,17 @@ def run_enhancement(original, info, eff_scale, name):
 
         t0 = time.time()
         enhanced, report = enhance_image(
-            original, mode=ss.k_mode, strength=ss.k_strength, scale=eff_scale,
-            face_fix=ss.k_face, highlights=ss.k_hl, vividness=ss.k_viv,
-            clarity=ss.k_clar, face_glow=ss.k_glow, info=info, upscaler=upscaler,
-        )
+    original,
+    mode=ss.k_mode,
+    strength=ss.k_strength,
+    scale=eff_scale,
+    face_fix=ss.k_face,
+    highlights=ss.k_hl,
+    vividness=ss.k_viv,
+    clarity=ss.k_clar,
+    info=info,
+    upscaler=upscaler,
+)
         after_info = analyze_image(enhanced)
         save_result(name, original, enhanced, ss.k_mode, eff_scale)
         viewer_html, viewer_h = build_viewer(original, enhanced)
