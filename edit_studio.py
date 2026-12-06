@@ -1,14 +1,12 @@
 """
 NEXORA Smart Image Lab - edit_studio.py
-NEXORA PRO EDIT STUDIO: real manual photo editing, non-destructive.
+NEXORA PRO STUDIO: non-destructive manual editing + Real-ESRGAN AI Ultra Restore.
 
-* Your original photo is never changed. Every slider is stored as a number and the
-  result is always built again from the original (no damage from repeated edits).
-* Every slider changes real pixels with OpenCV / NumPy. Nothing is simulated.
-* Undo, Redo, reset one slider, reset all, save / load settings, export PNG / JPEG / WEBP.
-
-Used by app.py:
-    edit_studio.render(viewer_builder=..., load_image=..., enhanced_result=...)
+* Two-column desktop workspace (Left: large preview / comparison / zoom / dimensions / download;
+  Right: collapsible single-active-tool panel). Stacks vertically on mobile.
+* Original uploaded image is preserved intact; all preview & export outputs rebuild cleanly
+  from the original source (or AI-restored base when AI Ultra Restore is applied).
+* Preserves Undo, Redo, Smart Auto, Real Measurements, JSON Preset Save/Load, and PNG/JPEG/WEBP export.
 """
 import io
 import json
@@ -17,46 +15,74 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image
 
 import config
+import ml_engine
 from enhancement_engine import analyze_image, _noise_sigma
 
-# st.fragment (Streamlit 1.37+) re-runs only the studio when a slider moves.
-_fragment = getattr(st, "fragment", None) or (lambda f: f)
-
 # ----------------------------------------------------------------------
-# Adjustment definitions: key, label, min, max, default, step, group, help
+# Parameter metadata: (key, label, min, max, default, step, help)
 # ----------------------------------------------------------------------
 PARAMS = [
-    ("exposure", "Exposure (EV)", -3.0, 3.0, 0.0, 0.05, "Basic",
-     "Overall light, like changing the camera exposure. +1 doubles the light."),
-    ("brightness", "Brightness", -100, 100, 0, 1, "Basic", "Simple lighter / darker."),
-    ("contrast", "Contrast", -100, 100, 0, 1, "Basic", "Difference between dark and bright areas."),
-    ("saturation", "Saturation", -100, 100, 0, 1, "Basic", "All colors stronger or weaker. -100 = black and white."),
-    ("vibrance", "Vibrance", -100, 100, 0, 1, "Basic", "Boosts dull colors more than colors that are already strong."),
-    ("highlights", "Highlights", -100, 100, 0, 1, "Light", "Bright areas. Minus recovers detail in bright sky."),
-    ("shadows", "Shadows", -100, 100, 0, 1, "Light", "Dark areas. Plus reveals detail in the shadows."),
-    ("gamma", "Gamma", 0.5, 2.0, 1.0, 0.01, "Light", "Mid-tone brightness. Above 1 = brighter mid-tones."),
-    ("temperature", "Temperature", -100, 100, 0, 1, "Light", "Minus = cooler (blue). Plus = warmer (yellow)."),
-    ("tint", "Tint", -100, 100, 0, 1, "Light", "Minus = greener. Plus = more magenta."),
-    ("sharpness", "Sharpness", 0, 100, 0, 1, "Detail", "Makes fine edges crisper (luminance only, no color halos)."),
-    ("clarity", "Clarity", -100, 100, 0, 1, "Detail", "Local contrast in the mid-tones. Plus = punchier texture."),
-    ("noise", "Noise reduction", 0, 100, 0, 1, "Detail", "Removes grain and noise (slower on big photos)."),
-    ("dehaze", "Dehaze", 0, 100, 0, 1, "Detail", "Removes fog or haze using a dark-channel estimate."),
-    ("fade", "Fade", 0, 100, 0, 1, "Detail", "Lifts the blacks for a soft, matte film look."),
-    ("vignette", "Vignette", -100, 100, 0, 1, "Detail", "Plus = darker corners. Minus = lighter corners."),
+    ("brightness", "Brightness", -100, 100, 0, 1, "Adjust overall lightness (-100 to +100)."),
+    ("contrast", "Contrast", -100, 100, 0, 1, "Increase or soften tonal contrast (-100 to +100)."),
+    ("sharpness", "Sharpness", 0, 100, 0, 1, "Crisp fine edges using luminance-only sharpening (0 to 100)."),
+    ("blur", "Blur", 0.0, 20.0, 0.0, 0.5, "Smooth Gaussian blur radius (0 to 20)."),
+    ("grayscale", "Grayscale", False, True, False, True, "Convert photo to black & white."),
+    ("rotate", "Rotation (degrees)", 0, 270, 0, 90, "Rotate photo clockwise (0, 90, 180, 270)."),
+    ("flip_h", "Flip Horizontal", False, True, False, True, "Mirror image left-to-right."),
+    ("flip_v", "Flip Vertical", False, True, False, True, "Mirror image top-to-bottom."),
+    ("saturation", "Saturation", -100, 100, 0, 1, "Boost or reduce all color intensity (-100 to +100)."),
+    ("exposure", "Exposure (EV)", -3.0, 3.0, 0.0, 0.05, "Camera-style exposure compensation (-3 to +3 EV)."),
+    ("highlights", "Highlights", -100, 100, 0, 1, "Recover or lift bright sky & highlights (-100 to +100)."),
+    ("shadows", "Shadows", -100, 100, 0, 1, "Lift dark areas to reveal hidden details (-100 to +100)."),
+    ("temperature", "Temperature", -100, 100, 0, 1, "Cooler blue (-100) to warmer amber (+100)."),
+    ("noise", "Noise Reduction", 0, 100, 0, 1, "Clean digital grain and ISO noise (0 to 100)."),
+    ("vibrance", "Vibrance", -100, 100, 0, 1, "Lift muted colors without oversaturating skin tones."),
+    ("tint", "Tint", -100, 100, 0, 1, "Shift green (-100) to magenta (+100)."),
+    ("dehaze", "Dehaze", 0, 100, 0, 1, "Cut through fog and atmospheric haze (0 to 100)."),
+    ("clarity", "Clarity", -100, 100, 0, 1, "Mid-tone local texture contrast (-100 to +100)."),
+    ("gamma", "Gamma", 0.5, 2.0, 1.0, 0.01, "Mid-tone brightness curve (0.5 to 2.0)."),
+    ("fade", "Fade", 0, 100, 0, 1, "Soft matte film blacks (0 to 100)."),
+    ("vignette", "Vignette", -100, 100, 0, 1, "Darken (+100) or brighten (-100) outer edges."),
+    ("crop_top", "Crop Top (%)", 0, 45, 0, 1, "Trim percentage from the top edge."),
+    ("crop_bottom", "Crop Bottom (%)", 0, 45, 0, 1, "Trim percentage from the bottom edge."),
+    ("crop_left", "Crop Left (%)", 0, 45, 0, 1, "Trim percentage from the left edge."),
+    ("crop_right", "Crop Right (%)", 0, 45, 0, 1, "Trim percentage from the right edge."),
 ]
 DEFAULTS = {p[0]: p[4] for p in PARAMS}
 META = {p[0]: p for p in PARAMS}
-GROUPS = [("Basic", "☀️ Basic"), ("Light", "💡 Light and color"), ("Detail", "🔍 Detail and effects")]
+
+# 15 core Pro Studio tools + preserved tone/film FX in a clean collapsible list
+TOOLS = [
+    ("brightness", "☀️ Brightness", ["brightness"]),
+    ("contrast", "🎚️ Contrast", ["contrast"]),
+    ("sharpness", "🔪 Sharpness", ["sharpness"]),
+    ("blur", "💧 Blur", ["blur"]),
+    ("grayscale", "⬛ Grayscale", ["grayscale"]),
+    ("rotate_flip", "🔄 Rotate / Flip", ["rotate", "flip_h", "flip_v"]),
+    ("saturation", "🎨 Saturation", ["saturation"]),
+    ("exposure", "📷 Exposure", ["exposure"]),
+    ("highlights", "✨ Highlights", ["highlights"]),
+    ("shadows", "🌑 Shadows", ["shadows"]),
+    ("temperature", "🌡️ Temperature", ["temperature"]),
+    ("noise", "🔇 Noise Reduction", ["noise"]),
+    ("color_enhance", "🌈 Color Enhancement", ["vibrance", "tint", "dehaze"]),
+    ("crop", "✂️ Crop", ["crop_top", "crop_bottom", "crop_left", "crop_right"]),
+    ("ai_restore", "🤖 AI Ultra Restore (Real-ESRGAN)", []),
+    ("tone_fx", "🎞️ Tone & Film FX (Clarity / Gamma / Fade / Vignette)", ["clarity", "gamma", "fade", "vignette"]),
+]
+
 PREVIEW_SIDE = 1000
+FORMATS = {"PNG": ("png", "image/png"), "JPEG": ("jpg", "image/jpeg"), "WEBP": ("webp", "image/webp")}
 
 
 # ----------------------------------------------------------------------
-# The editing engine (pure NumPy / OpenCV, no Streamlit needed)
+# Non-destructive OpenCV / NumPy adjustment engine
 # ----------------------------------------------------------------------
 def _luma(x):
     return 0.2126 * x[:, :, 0] + 0.7152 * x[:, :, 1] + 0.0722 * x[:, :, 2]
@@ -68,7 +94,6 @@ def _smoothstep(x, a, b):
 
 
 def _dehaze(x, amount):
-    """Dark-channel-prior dehazing. amount 0..1."""
     h, w = x.shape[:2]
     r = 400.0 / max(h, w)
     small = cv2.resize(x, (max(8, int(w * r)), max(8, int(h * r))), interpolation=cv2.INTER_AREA) if r < 1 else x
@@ -87,50 +112,75 @@ def _dehaze(x, amount):
 
 def apply_adjustments(rgb, params, cache=None):
     """
-    rgb    : uint8 array (H, W, 3), RGB. It is never modified.
-    params : dict with the slider values (missing keys use the default)
-    cache  : optional dict used to remember the slow denoise result
-    returns: new uint8 array (H, W, 3)
+    Apply all edits non-destructively starting from `rgb` (never mutates `rgb`).
+    Returns a fresh uint8 RGB array.
     """
     p = dict(DEFAULTS)
     p.update(params or {})
-    h, w = rgb.shape[:2]
     out = rgb
 
-    # 1) noise reduction (on 8-bit pixels; the result is remembered in the cache)
+    # 1) Crop (percentage-based so preview & full-resolution export stay identical)
+    h0, w0 = out.shape[:2]
+    y0 = int(round(h0 * p["crop_top"] / 100.0))
+    y1 = h0 - int(round(h0 * p["crop_bottom"] / 100.0))
+    x0 = int(round(w0 * p["crop_left"] / 100.0))
+    x1 = w0 - int(round(w0 * p["crop_right"] / 100.0))
+    if y1 - y0 >= 16 and x1 - x0 >= 16 and (y0 > 0 or y1 < h0 or x0 > 0 or x1 < w0):
+        out = out[y0:y1, x0:x1]
+
+    # 2) Rotate & Flip
+    rot = int(p["rotate"]) % 360
+    if rot == 90:
+        out = cv2.rotate(out, cv2.ROTATE_90_CLOCKWISE)
+    elif rot == 180:
+        out = cv2.rotate(out, cv2.ROTATE_180)
+    elif rot == 270:
+        out = cv2.rotate(out, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    if p["flip_h"]:
+        out = cv2.flip(out, 1)
+    if p["flip_v"]:
+        out = cv2.flip(out, 0)
+
+    h, w = out.shape[:2]
+
+    # 3) Noise reduction (cached)
     if p["noise"] > 0:
-        key = ("dn", id(rgb), rgb.shape, int(p["noise"]))
+        key = ("dn", id(rgb), out.shape, rot, bool(p["flip_h"]), bool(p["flip_v"]),
+               p["crop_top"], p["crop_bottom"], p["crop_left"], p["crop_right"], int(p["noise"]))
         if cache is not None and key in cache:
             out = cache[key]
         else:
             strength = 2.0 + 10.0 * p["noise"] / 100.0
             big = h * w > 2_500_000
             out = cv2.fastNlMeansDenoisingColored(
-                np.ascontiguousarray(rgb), None, strength, strength, 5 if big else 7, 11 if big else 21)
+                np.ascontiguousarray(out), None, strength, strength, 5 if big else 7, 11 if big else 21
+            )
             if cache is not None:
                 cache.clear()
                 cache[key] = out
 
-    if all(p[k] == DEFAULTS[k] for k in DEFAULTS if k != "noise"):
-        return out.copy()
+    tone_keys = (
+        "exposure", "dehaze", "brightness", "gamma", "highlights", "shadows",
+        "contrast", "temperature", "tint", "saturation", "vibrance",
+        "grayscale", "clarity", "sharpness", "blur", "fade", "vignette",
+    )
+    if all(p[k] == DEFAULTS[k] for k in tone_keys):
+        return np.ascontiguousarray(out.copy())
 
     x = out.astype(np.float32) / 255.0
 
-    # 2) exposure (in linear light, like a real camera)
     if p["exposure"]:
-        x = np.power(np.power(np.clip(x, 0, 1), 2.2) * (2.0 ** p["exposure"]), 1 / 2.2)
+        x = np.power(np.power(np.clip(x, 0, 1), 2.2) * (2.0 ** p["exposure"]), 1.0 / 2.2)
 
-    # 3) dehaze
     if p["dehaze"] > 0:
         x = _dehaze(np.clip(x, 0, 1), p["dehaze"] / 100.0)
 
-    # 4) brightness and gamma
     if p["brightness"]:
         x = x + (p["brightness"] / 100.0) * 0.4
+
     if p["gamma"] != 1.0:
         x = np.power(np.clip(x, 0, 1), 1.0 / p["gamma"])
 
-    # 5) highlights and shadows (masks come from the brightness of each pixel)
     if p["highlights"] or p["shadows"]:
         lum = _luma(np.clip(x, 0, 1))
         if p["highlights"]:
@@ -138,17 +188,16 @@ def apply_adjustments(rgb, params, cache=None):
         if p["shadows"]:
             x = x + (p["shadows"] / 100.0) * 0.35 * (1.0 - _smoothstep(lum, 0.0, 0.55))[:, :, None]
 
-    # 6) contrast
     if p["contrast"]:
         x = (x - 0.5) * (1.0 + p["contrast"] / 100.0) + 0.5
 
-    # 7) white balance: temperature and tint
     if p["temperature"] or p["tint"]:
         t, g = p["temperature"] / 100.0, p["tint"] / 100.0
-        x = x * np.array([(1 + 0.22 * t) * (1 + 0.06 * g), 1 - 0.10 * g, (1 - 0.22 * t) * (1 + 0.06 * g)],
-                         np.float32)
+        x = x * np.array(
+            [(1 + 0.22 * t) * (1 + 0.06 * g), 1 - 0.10 * g, (1 - 0.22 * t) * (1 + 0.06 * g)],
+            np.float32,
+        )
 
-    # 8) saturation and vibrance
     if p["saturation"] or p["vibrance"]:
         x = np.clip(x, 0, 1)
         if p["saturation"]:
@@ -160,7 +209,11 @@ def apply_adjustments(rgb, params, cache=None):
             s = (x.max(axis=2) - x.min(axis=2))[:, :, None]
             x = lum + (x - lum) * (1.0 + (p["vibrance"] / 100.0) * (1.0 - s))
 
-    # 9) clarity (local contrast) and sharpness - on lightness only, so no color halos
+    if p["grayscale"]:
+        x = np.clip(x, 0, 1)
+        lum = _luma(x)[:, :, None]
+        x = np.repeat(lum, 3, axis=2)
+
     if p["clarity"] or p["sharpness"]:
         x = np.clip(x, 0, 1)
         size = max(h, w)
@@ -173,17 +226,20 @@ def apply_adjustments(rgb, params, cache=None):
         if p["sharpness"]:
             blur = cv2.GaussianBlur(lum, (0, 0), max(0.6, size / 1000.0))
             d = lum - blur
-            d = np.sign(d) * np.maximum(np.abs(d) - 0.004, 0.0)      # ignore tiny noise
+            d = np.sign(d) * np.maximum(np.abs(d) - 0.004, 0.0)
             x = x + ((p["sharpness"] / 100.0) * 2.0 * d)[:, :, None]
 
-    # 10) fade (matte blacks)
+    if p["blur"] > 0:
+        x = np.clip(x, 0, 1)
+        sigma = float(p["blur"]) * 0.65
+        x = cv2.GaussianBlur(x, (0, 0), sigmaX=sigma, sigmaY=sigma)
+
     if p["fade"]:
         f = p["fade"] / 100.0
         lift = 0.18 * f
         x = np.clip(x, 0, 1) * (1.0 - lift) + lift
         x = (x - 0.5) * (1.0 - 0.15 * f) + 0.5
 
-    # 11) vignette
     if p["vignette"]:
         ys = ((np.arange(h, dtype=np.float32) - h / 2.0) / (h / 2.0))[:, None]
         xs = ((np.arange(w, dtype=np.float32) - w / 2.0) / (w / 2.0))[None, :]
@@ -196,9 +252,7 @@ def apply_adjustments(rgb, params, cache=None):
 
 
 def suggest_params(info):
-    """Slider values chosen from the real photo analysis (the 'Smart Auto' button)."""
     p = dict(DEFAULTS)
-    # exposure: how many EV bring the average lightness toward a pleasant level (partial, to protect highlights)
     factor = (118.0 / max(info["brightness"], 15.0)) ** 0.75
     p["exposure"] = round(float(np.clip(2.2 * math.log2(factor), -1.5, 2.0)), 2)
     p["contrast"] = int(np.clip((150.0 - info["contrast_range"]) / 2.0, 8, 35)) if info["low_contrast"] else 8
@@ -213,9 +267,8 @@ def suggest_params(info):
 
 
 def measure(rgb):
-    """Real measurements of a photo (nothing is estimated from random numbers)."""
     h, w = rgb.shape[:2]
-    lum = (_luma(rgb.astype(np.float32) / 255.0) * 255.0)
+    lum = _luma(rgb.astype(np.float32) / 255.0) * 255.0
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     r = 800.0 / max(h, w)
     g_small = cv2.resize(gray, None, fx=r, fy=r, interpolation=cv2.INTER_AREA) if r < 1 else gray
@@ -226,14 +279,12 @@ def measure(rgb):
         "Saturation (0-255)": float(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[:, :, 1].mean()),
         "Sharpness (Laplacian)": float(cv2.Laplacian(g_small, cv2.CV_64F).var()),
         "Noise estimate": float(_noise_sigma(gray)),
-        "Underexposed pixels %": float((lum < 40).mean() * 100),
-        "Normal pixels %": float(((lum >= 40) & (lum <= 215)).mean() * 100),
-        "Overexposed pixels %": float((lum > 215).mean() * 100),
+        "Underexposed %": float((lum < 40).mean() * 100),
+        "Overexposed %": float((lum > 215).mean() * 100),
     }
 
 
 def encode(arr, fmt, quality=95):
-    """Encode an RGB array as PNG, JPEG or WEBP bytes."""
     im = Image.fromarray(arr)
     buf = io.BytesIO()
     fmt = fmt.upper()
@@ -248,19 +299,20 @@ def encode(arr, fmt, quality=95):
     return buf.getvalue()
 
 
-FORMATS = {"PNG": ("png", "image/png"), "JPEG": ("jpg", "image/jpeg"), "WEBP": ("webp", "image/webp")}
-
-
 # ----------------------------------------------------------------------
-# Settings helpers (undo / redo / reset)
+# State / Undo / Redo / Reset helpers
 # ----------------------------------------------------------------------
 def _coerce(key, value):
-    _, _, lo, hi, default, _, _, _ = META[key]
+    _, _, lo, hi, default, _, _ = META[key]
+    if isinstance(default, bool):
+        return bool(value)
     try:
         v = float(value)
     except (TypeError, ValueError):
         v = float(default)
     v = min(max(v, lo), hi)
+    if key == "rotate":
+        return int(round(v / 90.0) * 90) % 360
     return float(round(v, 3)) if isinstance(default, float) else int(round(v))
 
 
@@ -274,7 +326,6 @@ def current_params():
 
 
 def _track_history(params):
-    """Remember each change so Undo / Redo work."""
     ss = st.session_state
     last = ss.get("ps_last")
     if last is None:
@@ -308,12 +359,25 @@ def _redo():
     ss["ps_last"] = dict(nxt)
 
 
-def _reset_one(key):
-    st.session_state["ps_" + key] = DEFAULTS[key]
+def _reset_keys(keys):
+    for k in keys:
+        st.session_state["ps_" + k] = DEFAULTS[k]
 
 
 def _reset_all():
+    ss = st.session_state
     _set_params(DEFAULTS)
+    if ss.get("ps_ai_applied"):
+        ss["ps_ai_applied"] = False
+        ss["ps_ai_meta"] = None
+        ss["ps_ai_note"] = None
+        ss["ps_base_full"] = ss.get("ps_orig")
+        if ss.get("ps_orig") is not None:
+            prev = ss["ps_orig"].copy()
+            prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+            ss["ps_prev_arr"] = np.array(prev)
+    ss["ps_export"] = None
+    ss["ps_cache"] = {}
 
 
 def _smart_auto():
@@ -334,13 +398,15 @@ def _load_json():
         st.session_state["ps_json_error"] = True
 
 
-# ----------------------------------------------------------------------
-# Loading a photo into the studio
-# ----------------------------------------------------------------------
 def _set_source(img, name, sig):
     ss = st.session_state
-    ss["ps_orig"] = img.convert("RGB")
-    prev = ss["ps_orig"].copy()
+    rgb_img = img.convert("RGB")
+    ss["ps_orig"] = rgb_img
+    ss["ps_base_full"] = rgb_img
+    ss["ps_ai_applied"] = False
+    ss["ps_ai_meta"] = None
+    ss["ps_ai_note"] = None
+    prev = rgb_img.copy()
     prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
     ss["ps_prev_arr"] = np.array(prev)
     ss["ps_name"] = name
@@ -350,6 +416,7 @@ def _set_source(img, name, sig):
     ss["ps_undo"], ss["ps_redo"] = [], []
     ss["ps_export"] = None
     ss["ps_cache"] = {}
+    ss["ps_active_tool"] = None
     try:
         ss["ps_info"] = analyze_image(prev)
     except Exception:
@@ -362,128 +429,353 @@ def _set_source(img, name, sig):
 
 def _clear_source():
     ss = st.session_state
-    for k in ("ps_orig", "ps_prev_arr", "ps_name", "ps_src_id", "ps_info", "ps_m0", "ps_export", "ps_cache"):
+    for k in (
+        "ps_orig", "ps_base_full", "ps_prev_arr", "ps_name", "ps_src_id",
+        "ps_info", "ps_m0", "ps_export", "ps_cache", "ps_ai_meta", "ps_ai_note",
+    ):
         ss[k] = None
+    ss["ps_ai_applied"] = False
+    ss["ps_active_tool"] = None
+
+
+def _render_tool_control(key):
+    _, label, lo, hi, default, step, help_txt = META[key]
+    wkey = "ps_" + key
+    if isinstance(default, bool):
+        st.toggle(label, key=wkey, help=help_txt)
+    elif key == "rotate":
+        st.select_slider(label, options=[0, 90, 180, 270], key=wkey, help=help_txt)
+    else:
+        st.slider(label, min_value=lo, max_value=hi, step=step, key=wkey, help=help_txt)
+
+
+def _tool_modified(keys):
+    return any(st.session_state.get("ps_" + k, DEFAULTS[k]) != DEFAULTS[k] for k in keys)
+
+
+def _ai_scale_factor(label, w, h):
+    if label == "Original resolution restoration":
+        return 1.0
+    if label == "2x AI Upscale":
+        s = 2.0
+    elif label == "4x AI Upscale":
+        s = 4.0
+    else:
+        s = config.UHD_SIDE / float(max(w, h))
+    return max(1.0, min(s, config.MAX_OUTPUT_SIDE / float(max(w, h))))
+
+
+def _run_studio_ai(scale_label, model_name, use_gfpgan):
+    ss = st.session_state
+    src_pil = ss["ps_orig"]
+    w, h = src_pil.size
+    sc = _ai_scale_factor(scale_label, w, h)
+    bgr = np.array(src_pil)[:, :, ::-1].copy()
+
+    ss["ps_ai_cancel"] = False
+    prog_bar = st.progress(0.0, text=f"Initializing {model_name}...")
+    status_box = st.empty()
+
+    def on_progress(frac, done, total):
+        prog_bar.progress(min(1.0, frac), text=f"Processing Real-ESRGAN tile {done}/{total}...")
+
+    def on_cancel():
+        return bool(ss.get("ps_ai_cancel", False))
+
+    try:
+        out_bgr, meta = ml_engine.ml_upscale_detailed(
+            bgr,
+            scale=sc,
+            model_name=model_name,
+            face_restore=use_gfpgan,
+            progress=on_progress,
+            cancel_check=on_cancel,
+        )
+        prog_bar.progress(1.0, text="AI Ultra Restore complete!")
+        out_pil = Image.fromarray(np.clip(out_bgr, 0, 255).astype(np.uint8)[:, :, ::-1])
+        ss["ps_base_full"] = out_pil
+        ss["ps_ai_applied"] = True
+        ss["ps_ai_meta"] = meta
+        prev = out_pil.copy()
+        prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+        ss["ps_prev_arr"] = np.array(prev)
+        ss["ps_cache"] = {}
+        ss["ps_export"] = None
+        ss["ps_ai_note"] = meta.get("gfpgan_note")
+        return True
+    except InterruptedError:
+        prog_bar.empty()
+        status_box.warning("AI Ultra Restore cancelled.")
+        return False
+    except Exception as exc:
+        prog_bar.empty()
+        status_box.error(f"AI Ultra Restore error: {exc}")
+        return False
 
 
 # ----------------------------------------------------------------------
-# The studio screen
+# Pro Studio Workspace
 # ----------------------------------------------------------------------
 HEADER_HTML = (
-    '<div class="nx-card"><h3>🎨 NEXORA PRO EDIT STUDIO</h3>'
-    '<span style="color:#9db4de">Professional manual editing. Your original photo is never changed: '
-    'every slider is stored as a number and the result is rebuilt from the original, so there is no '
-    'quality loss from repeated edits. Every slider changes the real pixels.</span></div>'
+    '<div class="nx-card"><h3>🎨 NEXORA Pro Studio</h3>'
+    '<span style="color:#9db4de">Non-destructive photo workspace. Select a tool on the right to adjust '
+    'only its controls, preview changes against the original image, and export full-resolution results.</span></div>'
 )
 
 
-def _measure_table(m0, m1):
-    rows = ["| Measure | Original | Edited |", "|---|---|---|"]
-    for name in m0:
-        rows.append(f"| {name} | {m0[name]:.1f} | {m1[name]:.1f} |")
-    return "\n".join(rows)
-
-
-@_fragment
 def _studio(viewer_builder=None):
     ss = st.session_state
-    orig_prev = ss["ps_prev_arr"]
+    base_prev = ss["ps_prev_arr"]
+    base_full = ss["ps_base_full"]
+    orig_full = ss["ps_orig"]
+
     for k in DEFAULTS:
         ss.setdefault("ps_" + k, DEFAULTS[k])
     ss.setdefault("ps_fmt", "PNG")
     ss.setdefault("ps_q", 95)
-    ss.setdefault("ps_compare", False)
-    ss.setdefault("ps_zoom", False)
-
-    # --- toolbar ---------------------------------------------------------
-    t1, t2, t3, t4 = st.columns(4)
-    t1.button("↶ Undo", key="ps_b_undo", on_click=_undo, disabled=not ss.get("ps_undo"), use_container_width=True)
-    t2.button("↷ Redo", key="ps_b_redo", on_click=_redo, disabled=not ss.get("ps_redo"), use_container_width=True)
-    t3.button("↺ Reset all", key="ps_b_reset", on_click=_reset_all, use_container_width=True)
-    t4.button("✨ Smart Auto", key="ps_b_auto", on_click=_smart_auto, disabled=not ss.get("ps_info"),
-              use_container_width=True, help="Sets the sliders from a real analysis of your photo. You can fine-tune after.")
-
-    left, right = st.columns([3, 2], gap="large")
-
-    # --- sliders -----------------------------------------------------------
-    with right:
-        for gkey, glabel in GROUPS:
-            with st.expander(glabel, expanded=(gkey == "Basic")):
-                for key, label, lo, hi, default, step, group, help_ in PARAMS:
-                    if group != gkey:
-                        continue
-                    c1, c2 = st.columns([6, 1])
-                    c1.slider(label, min_value=lo, max_value=hi, step=step, key="ps_" + key, help=help_)
-                    c2.button("↺", key="ps_r_" + key, on_click=_reset_one, args=(key,), help="Reset " + label)
+    ss.setdefault("ps_view_mode", "Live Preview")
+    ss.setdefault("ps_active_tool", None)
 
     params = current_params()
     _track_history(params)
-    edited = apply_adjustments(orig_prev, params, ss.get("ps_cache"))
+    edited_prev = apply_adjustments(base_prev, params, ss.get("ps_cache"))
 
-    # --- preview ---------------------------------------------------------
+    fw0, fh0 = base_full.size
+    cy0 = int(round(fh0 * params["crop_top"] / 100.0))
+    cy1 = fh0 - int(round(fh0 * params["crop_bottom"] / 100.0))
+    cx0 = int(round(fw0 * params["crop_left"] / 100.0))
+    cx1 = fw0 - int(round(fw0 * params["crop_right"] / 100.0))
+    out_w = max(16, cx1 - cx0) if (cx1 - cx0 >= 16 and cy1 - cy0 >= 16) else fw0
+    out_h = max(16, cy1 - cy0) if (cx1 - cx0 >= 16 and cy1 - cy0 >= 16) else fh0
+    if int(params["rotate"]) % 180 == 90:
+        out_w, out_h = out_h, out_w
+
+    t1, t2, t3, t4 = st.columns(4)
+    t1.button("↶ Undo", key="ps_b_undo", on_click=_undo, disabled=not ss.get("ps_undo"), use_container_width=True)
+    t2.button("↷ Redo", key="ps_b_redo", on_click=_redo, disabled=not ss.get("ps_redo"), use_container_width=True)
+    t3.button("🔄 Reset Image", key="ps_b_reset", on_click=_reset_all, use_container_width=True)
+    t4.button("✨ Smart Auto", key="ps_b_auto", on_click=_smart_auto, disabled=not ss.get("ps_info"), use_container_width=True)
+
+    left, right = st.columns([1.35, 1.0], gap="large")
+
+    # ==================================================================
+    # LEFT COLUMN – IMAGE PREVIEW, COMPARE, ZOOM, FULLSCREEN & DOWNLOAD
+    # ==================================================================
     with left:
-        st.toggle("Compare with original (side by side)", key="ps_compare")
-        if ss["ps_compare"]:
-            a, b = st.columns(2)
-            a.image(orig_prev, caption="Original", use_container_width=True)
-            b.image(edited, caption="Edited", use_container_width=True)
+        st.caption(
+            f"**Original:** {orig_full.width} × {orig_full.height}px  •  "
+            f"**Current Output:** {out_w} × {out_h}px"
+            + ("  •  🤖 AI Base Active" if ss.get("ps_ai_applied") else "")
+        )
+
+        view_mode = st.radio(
+            "Preview mode",
+            ["Live Preview", "Side-by-Side", "Zoom & Compare (Fullscreen)"],
+            horizontal=True,
+            key="ps_view_mode",
+        )
+
+        if view_mode == "Live Preview":
+            st.image(
+                edited_prev,
+                caption="Live Preview (non-destructive; export renders at full resolution)",
+                use_container_width=True,
+            )
+        elif view_mode == "Side-by-Side":
+            c_a, c_b = st.columns(2)
+            c_a.image(orig_full, caption=f"Original ({orig_full.width}×{orig_full.height})", use_container_width=True)
+            c_b.image(edited_prev, caption=f"Edited ({out_w}×{out_h})", use_container_width=True)
         else:
-            st.image(edited, caption="Live preview (reduced size for speed; export is full quality)",
-                     use_container_width=True)
+            if viewer_builder is not None:
+                with st.spinner("Rendering full-resolution comparison viewer..."):
+                    full_arr = apply_adjustments(np.array(base_full), params, None)
+                    full_pil = Image.fromarray(full_arr)
+                    orig_cmp = orig_full
+                    if orig_cmp.size != full_pil.size:
+                        orig_cmp = orig_cmp.resize(full_pil.size, Image.LANCZOS)
+                    html, height = viewer_builder(orig_cmp, full_pil)
+                components.html(html, height=height)
 
-    # --- measurements ----------------------------------------------------
-    with left:
-        with st.expander("📊 Real measurements (original → edited)"):
+        with st.expander("📊 Real Image Measurements (Original → Edited)"):
             m0 = ss.get("ps_m0")
             if m0:
-                st.markdown(_measure_table(m0, measure(edited)))
-            st.caption("Higher Laplacian sharpness can also mean more noise, so read it together with the noise estimate.")
+                m1 = measure(edited_prev)
+                df = pd.DataFrame(
+                    {
+                        "Metric": list(m0.keys()),
+                        "Original": [round(m0[k], 2) for k in m0],
+                        "Edited": [round(m1[k], 2) for k in m0],
+                    }
+                )
+                st.dataframe(df, use_container_width=True, hide_index=True)
 
-    # --- zoom viewer -----------------------------------------------------
-    st.toggle("🔍 Zoom viewer at full quality (slower)", key="ps_zoom")
-    if ss["ps_zoom"] and viewer_builder is not None:
-        with st.spinner("Building the full-quality zoom view..."):
-            full = apply_adjustments(np.array(ss["ps_orig"]), params, None)
-            html, height = viewer_builder(ss["ps_orig"], Image.fromarray(full))
-        components.html(html, height=height)
+        st.markdown("#### 💾 Download Edited Image")
+        e1, e2, e3 = st.columns([1, 1, 1.2])
+        fmt = e1.selectbox("Format", list(FORMATS.keys()), key="ps_fmt")
+        quality = e2.slider("Quality", 60, 100, key="ps_q", disabled=(fmt == "PNG"))
+        sig = json.dumps(
+            [params, fmt, int(quality), ss.get("ps_src_id"), bool(ss.get("ps_ai_applied")), (out_w, out_h)],
+            sort_keys=True,
+        )
+        if e3.button("Prepare Full Export", key="ps_prep", type="primary", use_container_width=True):
+            with st.spinner("Rendering full-resolution output..."):
+                try:
+                    full_arr = apply_adjustments(np.array(base_full), params, None)
+                    ext, mime = FORMATS[fmt]
+                    ss["ps_export"] = {
+                        "sig": sig,
+                        "data": encode(full_arr, fmt, quality),
+                        "mime": mime,
+                        "name": f"{Path(ss.get('ps_name') or 'photo').stem}_pro_studio.{ext}",
+                        "size": (full_arr.shape[1], full_arr.shape[0]),
+                    }
+                except Exception as exc:
+                    ss["ps_export"] = None
+                    st.error(f"Export failed: {exc}")
 
-    # --- export ----------------------------------------------------------
-    st.markdown("#### 💾 Export")
-    e1, e2, e3 = st.columns(3)
-    fmt = e1.selectbox("Format", list(FORMATS.keys()), key="ps_fmt")
-    quality = e2.slider("Quality", 60, 100, key="ps_q", disabled=(fmt == "PNG"),
-                        help="PNG is lossless. JPEG and WEBP use this quality.")
-    sig = json.dumps([params, fmt, int(quality), ss.get("ps_src_id")], sort_keys=True)
-    if e3.button("Prepare full-quality file", key="ps_prep", use_container_width=True):
-        with st.spinner("Processing the full-resolution photo..."):
-            try:
-                full = apply_adjustments(np.array(ss["ps_orig"]), params, None)
-                ext, mime = FORMATS[fmt]
-                ss["ps_export"] = {"sig": sig, "data": encode(full, fmt, quality), "mime": mime,
-                                   "name": f"{Path(ss.get('ps_name') or 'photo').stem}_edited.{ext}",
-                                   "size": (full.shape[1], full.shape[0])}
-            except Exception as e:
-                ss["ps_export"] = None
-                st.error(f"Export failed: {e}")
-    exp = ss.get("ps_export")
-    if exp and exp["sig"] == sig:
-        st.download_button(f"⬇️ Download {exp['name']} ({exp['size'][0]} × {exp['size'][1]})",
-                           data=exp["data"], file_name=exp["name"], mime=exp["mime"],
-                           type="primary", use_container_width=True, key="ps_dl")
-    elif exp:
-        st.caption("Settings changed since the file was prepared. Click “Prepare full-quality file” again.")
+        exp = ss.get("ps_export")
+        if exp and exp["sig"] == sig:
+            st.download_button(
+                f"⬇️ Download {exp['name']} ({exp['size'][0]} × {exp['size'][1]})",
+                data=exp["data"],
+                file_name=exp["name"],
+                mime=exp["mime"],
+                type="primary",
+                use_container_width=True,
+                key="ps_dl",
+            )
+        elif exp:
+            st.caption("Adjustments changed since last export. Click **Prepare Full Export** to update the download file.")
 
-    # --- save / load settings -------------------------------------------
-    with st.expander("🗂️ Save or load editing settings"):
-        st.download_button("💾 Save settings (.json)", data=json.dumps(params, indent=2),
-                           file_name="nexora_edit_settings.json", mime="application/json", key="ps_dl_json")
-        st.file_uploader("Load settings (.json)", type=["json"], key="ps_json", on_change=_load_json)
-        if ss.pop("ps_json_error", False):
-            st.warning("That file is not a valid NEXORA settings file.")
+    # ==================================================================
+    # RIGHT COLUMN – TOOLS PANEL (Single-active-tool accordion)
+    # ==================================================================
+    with right:
+        st.markdown("### 🛠️ Editing Tools")
+        st.caption("Select a tool to open its controls. Preview updates automatically from the original source.")
+
+        active = ss.get("ps_active_tool")
+
+        for tool_id, tool_label, tool_keys in TOOLS:
+            is_open = active == tool_id
+            modified = (
+                bool(ss.get("ps_ai_applied"))
+                if tool_id == "ai_restore"
+                else _tool_modified(tool_keys)
+            )
+            badge = " ●" if modified else ""
+            arrow = "▾ " if is_open else "▸ "
+
+            if st.button(
+                f"{arrow}{tool_label}{badge}",
+                key=f"ps_btn_tool_{tool_id}",
+                use_container_width=True,
+            ):
+                ss["ps_active_tool"] = None if is_open else tool_id
+                st.rerun()
+
+            if is_open:
+                with st.container(border=True):
+                    if tool_id == "ai_restore":
+                        info_ai = ml_engine.ai_status(ss.get("ps_ai_model"))
+                        if not info_ai["available"]:
+                            st.error(info_ai["error"])
+                        else:
+                            st.caption(f"Engine: **Real-ESRGAN ONNX** • Device: **{info_ai['device']}**")
+                            ai_model = st.selectbox(
+                                "Real-ESRGAN Model",
+                                list(ml_engine.MODELS.keys()),
+                                key="ps_ai_model",
+                            )
+                            ai_scale = st.selectbox(
+                                "Resolution Mode",
+                                config.STUDIO_AI_SCALES,
+                                key="ps_ai_scale",
+                            )
+                            gfp_ready = ml_engine.gfpgan_ready()
+                            use_gfp = st.toggle(
+                                "Optional Portrait Face Care (GFPGAN)",
+                                value=False,
+                                key="ps_ai_gfpgan",
+                                disabled=not gfp_ready,
+                                help=(
+                                    "Preserves real face identity, shape & skin tone. "
+                                    + (
+                                        "Ready (GFPGANv1.4.onnx found)."
+                                        if gfp_ready
+                                        else "Optional GFPGANv1.4.onnx (~340 MB) not placed in models/."
+                                    )
+                                ),
+                            )
+                            if info_ai.get("note"):
+                                st.caption(info_ai["note"])
+
+                            c_run, c_rst = st.columns(2)
+                            if c_run.button("🚀 Apply AI Ultra Restore", type="primary", use_container_width=True, key="ps_ai_go"):
+                                if _run_studio_ai(ai_scale, ai_model, use_gfp):
+                                    st.rerun()
+                            if c_rst.button("↺ Reset AI", use_container_width=True, key="ps_ai_rst", disabled=not ss.get("ps_ai_applied")):
+                                ss["ps_ai_applied"] = False
+                                ss["ps_ai_meta"] = None
+                                ss["ps_ai_note"] = None
+                                ss["ps_base_full"] = ss["ps_orig"]
+                                prev = ss["ps_orig"].copy()
+                                prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+                                ss["ps_prev_arr"] = np.array(prev)
+                                ss["ps_cache"] = {}
+                                ss["ps_export"] = None
+                                st.rerun()
+
+                            if ss.get("ps_ai_meta"):
+                                m = ss["ps_ai_meta"]
+                                st.success(
+                                    f"Active: {m['model_file']} • {m['elapsed']:.1f}s • "
+                                    f"{m['orig_size'][0]}×{m['orig_size'][1]} → {m['output_size'][0]}×{m['output_size'][1]}"
+                                )
+                            if ss.get("ps_ai_note"):
+                                st.info(ss["ps_ai_note"])
+                            st.caption(
+                                "Click Streamlit's Stop button at the top-right to cancel mid-run. "
+                                "AI super-resolution reconstructs plausible textures but cannot guarantee recovery "
+                                "of details never captured in the original photo."
+                            )
+                    else:
+                        for k in tool_keys:
+                            _render_tool_control(k)
+
+                        b_rst, b_apply = st.columns(2)
+                        b_rst.button(
+                            "↺ Reset Tool",
+                            key=f"ps_rst_{tool_id}",
+                            on_click=_reset_keys,
+                            args=(tool_keys,),
+                            use_container_width=True,
+                        )
+                        if b_apply.button(
+                            "✔ Apply Changes",
+                            key=f"ps_app_{tool_id}",
+                            type="primary",
+                            use_container_width=True,
+                        ):
+                            ss["ps_active_tool"] = None
+                            st.rerun()
+
+        with st.expander("🗂️ Save / Load Studio Presets (.json)"):
+            st.download_button(
+                "💾 Save Preset (.json)",
+                data=json.dumps(params, indent=2),
+                file_name="nexora_studio_preset.json",
+                mime="application/json",
+                key="ps_dl_json",
+                use_container_width=True,
+            )
+            st.file_uploader("Load Preset (.json)", type=["json"], key="ps_json", on_change=_load_json)
+            if ss.pop("ps_json_error", False):
+                st.warning("Invalid NEXORA preset file.")
 
 
 def render(viewer_builder=None, load_image=None, enhanced_result=None):
-    """Draws the whole Pro Edit Studio tab. Call it inside `with tab_studio:`."""
+    """Render the Pro Studio tab."""
     ss = st.session_state
     st.markdown(HEADER_HTML, unsafe_allow_html=True)
 
@@ -492,10 +784,11 @@ def render(viewer_builder=None, load_image=None, enhanced_result=None):
         options.append("Use my enhanced photo")
     if ss.get("ps_source") not in options:
         ss["ps_source"] = options[0]
-    choice = st.radio("Photo to edit", options, horizontal=True, key="ps_source")
+
+    choice = st.radio("Photo source", options, horizontal=True, key="ps_source")
 
     if choice == options[0]:
-        up = st.file_uploader("Upload a photo to edit", type=config.ALLOWED_TYPES, key="ps_upload")
+        up = st.file_uploader("Upload a photo into Pro Studio", type=config.ALLOWED_TYPES, key="ps_upload")
         if up is None:
             if ss.get("ps_src_id"):
                 _clear_source()
@@ -506,7 +799,7 @@ def render(viewer_builder=None, load_image=None, enhanced_result=None):
                     img = load_image(up) if load_image else Image.open(up).convert("RGB")
                     _set_source(img, up.name, sig)
                 except Exception:
-                    st.error("Could not read this image. Please try another file.")
+                    st.error("Could not read this image file.")
                     _clear_source()
     else:
         img = enhanced_result["after"]
@@ -515,7 +808,10 @@ def render(viewer_builder=None, load_image=None, enhanced_result=None):
             _set_source(img, enhanced_result.get("name") or "enhanced.jpg", sig)
 
     if ss.get("ps_prev_arr") is None:
-        st.info("👆 Upload a photo to start editing. Tip: you can also enhance a photo in the Enhance tab "
-                "first, then choose “Use my enhanced photo” here to fine-tune it by hand.")
+        st.info(
+            "📤 Upload a photo above to open Pro Studio, or enhance a photo in the **Enhance** tab "
+            "first and select **Use my enhanced photo**."
+        )
         return
+
     _studio(viewer_builder)
