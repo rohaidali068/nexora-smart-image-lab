@@ -57,11 +57,12 @@ PARAMS = [
 DEFAULTS = {p[0]: p[4] for p in PARAMS}
 META = {p[0]: p for p in PARAMS}
 
-# 15 core Pro Studio tools + preserved tone/film FX in a clean collapsible list
+# 15 core Pro Studio tools + dedicated Clarity + Tone & Film FX in a clean collapsible list
 TOOLS = [
     ("brightness", "☀️ Brightness", ["brightness"]),
     ("contrast", "🎚️ Contrast", ["contrast"]),
     ("sharpness", "🔪 Sharpness", ["sharpness"]),
+    ("clarity", "💎 Clarity", ["clarity"]),
     ("blur", "💧 Blur", ["blur"]),
     ("grayscale", "⬛ Grayscale", ["grayscale"]),
     ("rotate_flip", "🔄 Rotate / Flip", ["rotate", "flip_h", "flip_v"]),
@@ -74,7 +75,7 @@ TOOLS = [
     ("color_enhance", "🌈 Color Enhancement", ["vibrance", "tint", "dehaze"]),
     ("crop", "✂️ Crop", ["crop_top", "crop_bottom", "crop_left", "crop_right"]),
     ("ai_restore", "🤖 AI Ultra Restore (Real-ESRGAN)", []),
-    ("tone_fx", "🎞️ Tone & Film FX (Clarity / Gamma / Fade / Vignette)", ["clarity", "gamma", "fade", "vignette"]),
+    ("tone_fx", "🎞️ Tone & Film FX (Gamma / Fade / Vignette)", ["gamma", "fade", "vignette"]),
 ]
 
 PREVIEW_SIDE = 1000
