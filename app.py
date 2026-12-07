@@ -269,13 +269,17 @@ footer { visibility: hidden; }
 /* ---------- Streamlit widgets ---------- */
 section[data-testid="stFileUploaderDropzone"], div[data-testid="stFileUploaderDropzone"] {
   border: 2px dashed #4f8cff; border-radius: 18px; background: rgba(56,130,255,.08); padding: 1.3rem;
+  position: relative; z-index: 2; touch-action: manipulation;
+}
+section[data-testid="stFileUploaderDropzone"] button, div[data-testid="stFileUploaderDropzone"] button {
+  min-height: 44px; touch-action: manipulation; cursor: pointer;
 }
 div[data-testid="stImage"] img {
   border-radius: 16px; border: 2px solid rgba(96,165,250,.55);
   box-shadow: 0 10px 30px rgba(0,0,0,.35), 0 0 24px rgba(56,130,255,.16);
 }
 div.stButton > button, div.stDownloadButton > button {
-  border-radius: 12px; font-weight: 600; min-height: 42px;
+  border-radius: 12px; font-weight: 600; min-height: 42px; touch-action: manipulation;
   border: 1px solid rgba(110,160,255,.5); transition: all .18s ease;
 }
 div.stButton > button:hover, div.stDownloadButton > button:hover {
@@ -349,6 +353,9 @@ for _k, _v in DEFAULTS.items():
 def load_image(file) -> Image.Image:
     """Open an uploaded image (PNG/JPG/JPEG/WEBP), fix EXIF orientation, convert to RGB."""
     img = Image.open(file)
+    fmt = (img.format or "").upper()
+    if fmt and fmt not in ("JPEG", "JPG", "PNG", "WEBP", "MPO"):
+        raise ValueError(f"Unsupported format ({fmt}). Please upload PNG, JPG, JPEG, or WEBP.")
     img = ImageOps.exif_transpose(img).convert("RGB")
     img.thumbnail((config.MAX_INPUT_SIDE, config.MAX_INPUT_SIDE), Image.LANCZOS)
     return img
@@ -969,7 +976,8 @@ def run_enhancement(original, info, eff_scale, name):
 with tab_enhance:
     uploaded = st.file_uploader(
         "Upload a photo (PNG, JPG, JPEG, WEBP)",
-        type=config.ALLOWED_TYPES,
+        type=None,
+        key="enh_upload",
     )
 
     if uploaded is None:
@@ -988,8 +996,8 @@ with tab_enhance:
 
         try:
             original = load_image(uploaded)
-        except Exception:
-            st.error("Could not read this image. Please try another file.")
+        except Exception as exc:
+            st.error(f"Could not read this image: {exc}")
             original = None
 
         if original is not None:

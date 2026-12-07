@@ -789,7 +789,11 @@ def render(viewer_builder=None, load_image=None, enhanced_result=None):
     choice = st.radio("Photo source", options, horizontal=True, key="ps_source")
 
     if choice == options[0]:
-        up = st.file_uploader("Upload a photo into Pro Studio", type=config.ALLOWED_TYPES, key="ps_upload")
+        up = st.file_uploader(
+            "Upload a photo into Pro Studio (PNG, JPG, JPEG, WEBP)",
+            type=None,
+            key="ps_upload",
+        )
         if up is None:
             if ss.get("ps_src_id"):
                 _clear_source()
@@ -799,8 +803,8 @@ def render(viewer_builder=None, load_image=None, enhanced_result=None):
                 try:
                     img = load_image(up) if load_image else Image.open(up).convert("RGB")
                     _set_source(img, up.name, sig)
-                except Exception:
-                    st.error("Could not read this image file.")
+                except Exception as exc:
+                    st.error(f"Could not read this image file: {exc}")
                     _clear_source()
     else:
         img = enhanced_result["after"]
