@@ -4,4 +4,11 @@ models/
 uploads/
 outputs/
 nexora.db
-*.pyc
+*.pycnexora_data/
+old_versions/
+nexora-known-good*/
+.venv/
+nexora_history.db
+app_backup.py
+app_before_*.py
+app_v3.py
