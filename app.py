@@ -458,6 +458,7 @@ def build_splash_html(logo_uri):
   background: radial-gradient(circle at 50% 38%, #14338a 0%, #0b1437 48%, #050a1f 100%);
   animation: nxFadeOut .85s ease 3.8s forwards;
 }}
+#nx-splash .nx-welcome {{ z-index: 2; margin-top: 18px; color: #9ec5ff; font-size: 1.05rem; font-weight: 700; letter-spacing: .5em; padding-left: .5em; }}
 @keyframes nxFadeOut {{ to {{ opacity: 0; visibility: hidden; pointer-events: none; }} }}
 #nx-splash .nx-orb {{ position: absolute; border-radius: 50%; filter: blur(70px); opacity: .55; }}
 #nx-splash .nx-o1 {{ width: 420px; height: 420px; background: #2563eb; top: -120px; left: -100px; }}
@@ -478,6 +479,7 @@ def build_splash_html(logo_uri):
   <div class="nx-orb nx-o1"></div><div class="nx-orb nx-o2"></div>
   <div class="nx-dots">{dots}</div>
   <div class="nx-logo-wrap"><div class="nx-ring"></div>{logo_tag}</div>
+  <div class="nx-welcome">WELCOME TO</div>
   <div class="nx-title">NEXORA</div>
   <div class="nx-sub">SMART IMAGE LAB</div>
   <div class="nx-bar"><span></span></div>
