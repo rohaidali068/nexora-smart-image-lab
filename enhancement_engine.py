@@ -1,11 +1,11 @@
 """
 NEXORA Smart Image Lab - enhancement_engine.py
-Photo analysis (dimensions, brightness, contrast, sharpness, blur, noise,
-JPEG compression artifacts, face detection) + non-AI & hybrid enhancement pipeline.
+Intelligent photo analysis + adaptive Remini/Wink-inspired enhancement pipeline.
 
-Used by app.py & edit_studio.py:
-    analyze_image(img)  -> dict   (quality metrics + chips + recommendations)
-    enhance_image(...)  -> (PIL.Image, report dict)
+Preserves all existing functions & signatures while adding:
+- Support for all 6 new enhancement modes (+ legacy mode compatibility)
+- Identity-preserving shadow recovery (e.g., under hats/caps), crisp eyes/hair/clothing,
+  natural skin texture (never plastic), and post-enhancement face light control.
 """
 import math
 
@@ -20,36 +20,31 @@ import config
 # Conversion helpers
 # ----------------------------------------------------------------------
 def _pil_to_cv(img: Image.Image) -> np.ndarray:
-    """PIL (RGB) -> OpenCV (BGR)."""
     return np.array(img.convert("RGB"))[:, :, ::-1].copy()
 
 
 def _cv_to_pil(bgr: np.ndarray) -> Image.Image:
-    """OpenCV (BGR) -> PIL (RGB)."""
     return Image.fromarray(np.clip(bgr, 0, 255).astype(np.uint8)[:, :, ::-1])
 
 
 def _blend(a, b, alpha):
-    """Mix two images: alpha=0 -> a, alpha=1 -> b."""
     alpha = float(np.clip(alpha, 0.0, 1.0))
     return cv2.addWeighted(a, 1.0 - alpha, b, alpha, 0)
 
 
 # ----------------------------------------------------------------------
-# Basic building blocks
+# Core image processing blocks
 # ----------------------------------------------------------------------
 def _denoise(img, s):
-    """Remove noise. s = 0..1 (0 = off). Uses faster settings on big photos."""
     if s <= 0.02:
         return img
-    h = 3 + 9 * s
+    h = 3 + 8.5 * s
     big = img.shape[0] * img.shape[1] > 2_500_000
     template, search = (5, 11) if big else (7, 15)
     return cv2.fastNlMeansDenoisingColored(img, None, h, h, template, search)
 
 
 def _unsharp(img, amount, radius=1.2):
-    """Sharpen using unsharp masking."""
     if amount <= 0:
         return img
     blur = cv2.GaussianBlur(img, (0, 0), radius)
@@ -57,7 +52,6 @@ def _unsharp(img, amount, radius=1.2):
 
 
 def _clahe(img, clip=2.0, grid=8):
-    """Local contrast boost on the lightness channel only (keeps colors natural)."""
     if clip <= 0:
         return img
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
@@ -67,7 +61,6 @@ def _clahe(img, clip=2.0, grid=8):
 
 
 def _auto_contrast(img, low=1, high=99):
-    """Stretch the lightness range so dull/faded photos get full contrast."""
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     l, a, b = cv2.split(lab)
     lo, hi = np.percentile(l, (low, high))
@@ -77,12 +70,11 @@ def _auto_contrast(img, low=1, high=99):
     return cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
 
 
-def _auto_brightness(img, target=120):
-    """Brighten dark photos / tone down very bright ones using gamma."""
+def _auto_brightness(img, target=124):
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     mean = float(np.clip(gray.mean(), 20, 235))
     gamma = np.log(target / 255.0) / np.log(mean / 255.0)
-    gamma = float(np.clip(gamma, 0.62, 1.45))
+    gamma = float(np.clip(gamma, 0.62, 1.42))
     if abs(gamma - 1.0) < 0.05:
         return img
     lut = np.array([((i / 255.0) ** gamma) * 255 for i in range(256)], dtype=np.uint8)
@@ -90,7 +82,6 @@ def _auto_brightness(img, target=120):
 
 
 def _saturation(img, factor):
-    """Make colors richer (factor > 1) or softer (factor < 1)."""
     if abs(factor - 1.0) < 0.02:
         return img
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV).astype(np.float32)
@@ -99,7 +90,6 @@ def _saturation(img, factor):
 
 
 def _vibrance(img, amount):
-    """Boost dull colors more than colors that are already strong (looks natural)."""
     if amount <= 0:
         return img
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV).astype(np.float32)
@@ -109,7 +99,6 @@ def _vibrance(img, amount):
 
 
 def _gray_world(img, amount=1.0):
-    """Fix color casts (yellow/blue tint, common in old photos)."""
     f = img.astype(np.float32)
     means = f.reshape(-1, 3).mean(axis=0)
     gray = means.mean()
@@ -119,29 +108,26 @@ def _gray_world(img, amount=1.0):
 
 
 def _remove_specks(img, amount=0.6):
-    """Reduce small scratches and dust spots with a median filter."""
     return _blend(img, cv2.medianBlur(img, 3), amount)
 
 
-def _shadows_highlights(img, shadow=0.3, highlight=0.3):
-    """Lift dark areas and recover bright areas so more detail is visible."""
+def _shadows_highlights(img, shadow=0.35, highlight=0.25):
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     l = lab[:, :, 0].astype(np.float32) / 255.0
-    l = l + shadow * 0.35 * (1.0 - l) ** 2
+    l = l + shadow * 0.38 * (1.0 - l) ** 2
     l = l - highlight * 0.25 * l ** 3
     lab[:, :, 0] = (np.clip(l, 0, 1) * 255).astype(np.uint8)
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 
 def _smart_sharpen(img, need, s):
-    """Sharpen more when the photo is blurry, less when it is already sharp."""
-    img = _unsharp(img, 0.4 + 1.2 * need + 0.3 * s, 1.6)
-    img = _unsharp(img, 0.2 + 0.7 * need, 0.7)
+    img = _unsharp(img, 0.35 + 1.15 * need + 0.28 * s, 1.5)
+    img = _unsharp(img, 0.20 + 0.65 * need, 0.7)
     return img
 
 
 # ----------------------------------------------------------------------
-# Face detection / natural face care
+# Identity-preserving face detection & lighting
 # ----------------------------------------------------------------------
 _face_cascade = None
 
@@ -159,7 +145,6 @@ def _get_face_cascade():
 
 
 def _detect_faces(img):
-    """Return a list of (x, y, w, h) in the image's own coordinates."""
     cascade = _get_face_cascade()
     if not cascade:
         return []
@@ -180,10 +165,10 @@ def _detect_faces(img):
     ]
 
 
-def _enhance_faces(img, faces, smooth=0.08, sharp=0.4):
+def _enhance_faces(img, faces, smooth=0.06, sharp=0.42):
     """
-    Gentle skin cleanup + detail sharpening inside detected faces.
-    The real face and skin texture are preserved.
+    Very light skin cleanup + crisp eye/eyebrow/hair detail inside detected faces.
+    Never alters face shape, identity, or real skin texture.
     """
     if not faces:
         return img, 0
@@ -192,17 +177,17 @@ def _enhance_faces(img, faces, smooth=0.08, sharp=0.4):
     H, W = img.shape[:2]
 
     for (x, y, w, h) in faces:
-        pad = int(0.12 * max(w, h))
+        pad = int(0.14 * max(w, h))
         x0, y0 = max(0, x - pad), max(0, y - pad)
         x1, y1 = min(W, x + w + pad), min(H, y + h + pad)
         roi = out[y0:y1, x0:x1]
         if roi.size == 0:
             continue
 
-        d = max(5, int(0.03 * max(w, h)) | 1)
-        smoothed = cv2.bilateralFilter(roi, d, 40, 40)
+        d = max(5, int(0.028 * max(w, h)) | 1)
+        smoothed = cv2.bilateralFilter(roi, d, 32, 32)
         enhanced = _blend(roi, smoothed, smooth)
-        enhanced = _unsharp(enhanced, sharp, radius=1.0)
+        enhanced = _unsharp(enhanced, sharp, radius=0.95)
 
         mask = np.zeros(roi.shape[:2], dtype=np.float32)
         cv2.ellipse(
@@ -221,12 +206,11 @@ def _enhance_faces(img, faces, smooth=0.08, sharp=0.4):
 
 
 def _skin_mask(bgr):
-    """Soft 0..1 mask of skin-colored areas."""
     h, w = bgr.shape[:2]
     r = 640.0 / max(h, w)
     small = cv2.resize(bgr, None, fx=r, fy=r, interpolation=cv2.INTER_AREA) if r < 1 else bgr
     Y, Cr, Cb = cv2.split(cv2.cvtColor(small, cv2.COLOR_BGR2YCrCb))
-    m = ((Cr >= 134) & (Cr <= 176) & (Cb >= 80) & (Cb <= 126) & (Y >= 85)).astype(np.uint8) * 255
+    m = ((Cr >= 134) & (Cr <= 176) & (Cb >= 80) & (Cb <= 126) & (Y >= 72)).astype(np.uint8) * 255
     k = max(3, int(0.006 * max(small.shape[:2])) | 1)
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((k, k), np.uint8))
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((k * 3 | 1, k * 3 | 1), np.uint8))
@@ -244,7 +228,6 @@ def _skin_mask(bgr):
 
 
 def _face_glow(img, amount, faces):
-    """Brighten faces gently while preserving real facial features and natural skin tone."""
     amount = float(np.clip(amount, 0.0, 1.0))
     if amount <= 0.01:
         return img
@@ -271,7 +254,7 @@ def _face_glow(img, amount, faces):
     L = lab[:, :, 0].astype(np.float32)
     t = np.clip(L / 255.0, 0.0, 1.0)
     knee = np.clip((0.97 - t) / 0.20, 0.0, 1.0)
-    lift = 20.0 * amount * strength * np.sqrt(np.clip(4.0 * t * (1.0 - t), 0.0, 1.0)) * knee
+    lift = 22.0 * amount * strength * np.sqrt(np.clip(4.0 * t * (1.0 - t), 0.0, 1.0)) * knee
     L = L + mask * lift
     lab[:, :, 0] = np.clip(L, 0, 255).astype(np.uint8)
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
@@ -280,8 +263,8 @@ def _face_glow(img, amount, faces):
 def _face_light_after(img, amount, skin=None):
     """
     Post-enhancement face lighting & whiteness pass (runs AFTER _finish).
-    Softens harsh contrast on faces, lifts facial brightness cleanly, and
-    balances warm cast while keeping eyes, eyebrows, and highlights natural.
+    Softens harsh facial contrast, recovers cap/hat shadow around eyes,
+    lifts facial brightness naturally, and balances warm cast without plastic skin.
     """
     amount = float(np.clip(amount, 0.0, 1.0))
     if amount <= 0.01:
@@ -319,11 +302,12 @@ def _face_light_after(img, amount, skin=None):
     L = lab[:, :, 0]
     t = np.clip(L / 255.0, 0.0, 1.0)
 
+    # Protect dark pupils/eyelashes/hair & bright highlights
     eye_protect = np.clip((t - 0.10) / 0.18, 0.0, 1.0)
     hi_protect = np.clip((0.96 - t) / 0.22, 0.0, 1.0)
 
     lift = 38.0 * amount * eye_protect * hi_protect * (1.0 - 0.35 * t)
-    shadow_fill = 16.0 * amount * eye_protect * hi_protect * ((1.0 - t) ** 1.6)
+    shadow_fill = 18.0 * amount * eye_protect * hi_protect * ((1.0 - t) ** 1.6)
     lab[:, :, 0] = np.clip(L + mask * (lift + shadow_fill), 0.0, 255.0)
 
     lab[:, :, 1] = 128.0 + (lab[:, :, 1] - 128.0) * (1.0 - 0.14 * amount * mask)
@@ -333,10 +317,9 @@ def _face_light_after(img, amount, skin=None):
 
 
 # ----------------------------------------------------------------------
-# PHOTO ANALYSIS: real quality metrics + compression artifact detection
+# Photo Analysis (real measured metrics + compression detection)
 # ----------------------------------------------------------------------
 def _noise_sigma(gray):
-    """Estimate noise level (Immerkaer method). ~1-2 clean, 5+ very noisy."""
     h, w = gray.shape
     s = 640
     y0, x0 = max(0, h // 2 - s // 2), max(0, w // 2 - s // 2)
@@ -351,11 +334,6 @@ def _noise_sigma(gray):
 
 
 def _compression_artifacts(gray):
-    """
-    Detect 8x8 blockiness characteristic of JPEG/web compression.
-    Compares horizontal & vertical gradient magnitudes at 8-pixel boundaries
-    versus interior pixels. Returns a ratio: <= 1.05 clean, > 1.25 noticeable, > 1.50 heavy.
-    """
     h, w = gray.shape
     if h < 32 or w < 32:
         return 1.0
@@ -373,16 +351,10 @@ def _compression_artifacts(gray):
     bv = float(dv[bv_mask, :].mean()) if bv_mask.any() else 0.0
     iv = float(dv[~bv_mask, :].mean()) if (~bv_mask).any() else 1.0
 
-    ratio_h = bh / max(ih, 0.5)
-    ratio_v = bv / max(iv, 0.5)
-    return float(max(0.0, 0.5 * (ratio_h + ratio_v)))
+    return float(max(0.0, 0.5 * ((bh / max(ih, 0.5)) + (bv / max(iv, 0.5)))))
 
 
 def analyze_image(img):
-    """
-    Measure real photo properties and report quality score, chips,
-    and actionable recommendations.
-    """
     bgr = _pil_to_cv(img)
     h, w = bgr.shape[:2]
     mp = w * h / 1e6
@@ -458,47 +430,47 @@ def analyze_image(img):
 
     sug = []
     if blurry:
-        sug.append(("🔍", "Low sharpness → AI restoration or sharpening",
-                    f"Laplacian variance is {sharp:.0f}. Enable AI Ultra Restore or Smart Auto to crisp up edges."))
+        sug.append(("🔍", "Low sharpness → Professional AI Restoration / Ultra HD",
+                    f"Laplacian variance is {sharp:.0f}. Real-ESRGAN + NAFNet deblurring recommended."))
     if noisy:
         sug.append(("🔇", "High noise → Noise reduction",
-                    f"Noise sigma measured at {noise:.1f}. Cleaning grain before sharpening prevents harsh artifacts."))
+                    f"Noise sigma measured at {noise:.1f}. Grain is cleaned prior to detail recovery."))
     if compressed:
-        sug.append(("🧱", "Compression artifacts → AI Ultra Restore",
-                    f"8×8 blockiness index is {compression:.2f}. Real-ESRGAN helps smooth blocking and restore textures."))
+        sug.append(("🧱", "Compression artifacts → Real-ESRGAN AI",
+                    f"8×8 blockiness index is {compression:.2f}. AI restoration smooths blocking and recovers fabric/hair."))
     if dark:
-        sug.append(("🌙", "Low brightness → Brightness correction",
-                    f"Mean luminance is {brightness:.0f}/255. Lifting shadows recovers dark details."))
+        sug.append(("🌙", "Low brightness → Shadow & lighting recovery",
+                    f"Mean luminance is {brightness:.0f}/255. Shadow lift reveals detail without harsh contrast."))
     if bright:
-        sug.append(("☀️", "High brightness → Tone balance",
-                    f"Mean luminance is {brightness:.0f}/255. Highlights and exposure should be balanced."))
+        sug.append(("☀️", "High brightness → Exposure & highlight control",
+                    f"Mean luminance is {brightness:.0f}/255. Tones will be balanced cleanly."))
     if blown:
         sug.append(("💡", "Clipped highlights detected",
-                    f"{clip_hi:.1f}% of pixels are near pure white. Highlight protection is recommended."))
+                    f"{clip_hi:.1f}% of pixels are near pure white. Highlight protection is active."))
     if low_contrast:
-        sug.append(("🎚️", "Low contrast → Contrast enhancement",
-                    f"Dynamic range is {contrast_range:.0f}/255. Local contrast (CLAHE) will add depth."))
+        sug.append(("🎚️", "Low contrast → Balanced tonal contrast",
+                    f"Dynamic range is {contrast_range:.0f}/255. Adaptive CLAHE adds natural depth."))
     if dull:
-        sug.append(("🎨", "Muted colors → Color enhancement",
+        sug.append(("🎨", "Muted colors → Color restoration",
                     "Saturation is low. Vibrance boost restores natural color richness."))
     if cast:
         sug.append(("🌈", "Color tint detected",
-                    "A warm or cool color cast was measured and can be balanced."))
+                    "Color cast detected and will be neutralized gently."))
     if portrait:
         who = (f"{len(faces)} face{'s' if len(faces) > 1 else ''} detected" if faces
                else "Portrait region detected")
-        sug.append(("🙂", f"{who} → Gentle face care",
-                    "Identity-preserving smoothing and subtle lightness lift keep skin natural."))
+        sug.append(("🙂", f"{who} → Identity-preserving face care",
+                    "Preserves real facial structure, eyes & hair while keeping skin texture natural."))
     if low_res:
-        sug.append(("📐", "Low resolution → AI upscaling",
-                    f"Image is {w}×{h}px ({mp:.2f} MP). 2x/4x AI Upscale or 4K improves zoom clarity."))
+        sug.append(("📐", "Low resolution → 2x/4x AI Upscaling or 4K Export",
+                    f"Image is {w}×{h}px ({mp:.2f} MP). AI super-resolution improves zoom clarity."))
     else:
         sug.append(("📐", "Resolution check",
-                    f"Image is {w}×{h}px ({mp:.1f} MP). Ready for editing or 4K export."))
+                    f"Image is {w}×{h}px ({mp:.1f} MP). Ready for HD/4K processing."))
 
     if len(sug) == 1:
         sug.insert(0, ("✅", "Photo is well-balanced",
-                       "Smart Auto or light Pro Studio tweaks can add crispness and polish."))
+                       "Smart Auto or HD/Ultra HD Enhancement will refine fine texture and clarity."))
 
     severity = max(
         blur_need,
@@ -506,15 +478,27 @@ def analyze_image(img):
         0.6 if (dark or bright) else 0.0,
         0.5 if low_contrast else 0.0,
     )
+
+    if very_blurry or heavy_compressed:
+        rec_mode = "Professional AI Restoration"
+    elif blurry or low_res:
+        rec_mode = "Ultra HD Enhancement"
+    elif portrait:
+        rec_mode = "Portrait Enhancement"
+    else:
+        rec_mode = config.SMART_MODE
+
     recommended = {
-        "mode": config.SMART_MODE,
-        "strength": int(np.clip(45 + 45 * severity, 40, 90)),
-        "size": "4K Ultra HD" if max(w, h) < 2400 else "Original size",
+        "mode": rec_mode,
+        "strength": int(np.clip(48 + 42 * severity, 45, 90)),
+        "size": "4K Export" if max(w, h) < 2400 else "Original Resolution",
         "faces": portrait,
-        "face_glow": 55 if portrait else 0,
+        "face_glow": 50 if portrait else 0,
+        "face_light": 45 if portrait else 30,
         "highlights": 25 if blown else (65 if dark else 50),
-        "vividness": 72 if dull else (35 if saturation > 120 else 52),
-        "clarity": int(np.clip(55 + 30 * blur_need, 55, 90)),
+        "vividness": 68 if dull else (38 if saturation > 120 else 52),
+        "clarity": int(np.clip(58 + 28 * blur_need, 55, 88)),
+        "use_ai": bool(very_blurry or blurry or compressed or low_res),
     }
 
     return {
@@ -535,10 +519,9 @@ def analyze_image(img):
 
 
 # ----------------------------------------------------------------------
-# Upscaling and final detail pass
+# Upscaling and micro-detail pass
 # ----------------------------------------------------------------------
 def _upscale_classic(img, scale):
-    """Enlarge in gentle steps (max 2x each) with light sharpening between steps."""
     factor = float(scale)
     cur = img
     while factor > 1.001:
@@ -546,42 +529,45 @@ def _upscale_classic(img, scale):
         nw = int(round(cur.shape[1] * step))
         nh = int(round(cur.shape[0] * step))
         cur = cv2.resize(cur, (nw, nh), interpolation=cv2.INTER_LANCZOS4)
-        cur = _unsharp(cur, 0.3, 1.0)
+        cur = _unsharp(cur, 0.28, 1.0)
         factor /= step
     return cur
 
 
 def _finish(bgr, scale, clarity, highlights, vividness, skin=None):
-    """Final luminance-only detail, highlight polish, and skin-safe color vibrance."""
+    """
+    Final luminance-only detail, highlight polish, and skin-safe color vibrance.
+    Clothing, hair, and eyes receive crisp texture while skin stays natural.
+    """
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
     L = lab[:, :, 0].astype(np.float32)
     k = math.sqrt(max(float(scale), 1.0))
     c = float(np.clip(clarity, 0, 100)) / 100.0
 
     if c > 0.01:
-        b1 = cv2.GaussianBlur(L, (0, 0), 0.9 * k)
-        b2 = cv2.GaussianBlur(L, (0, 0), 2.2 * k)
-        b3 = cv2.GaussianBlur(L, (0, 0), 6.0 * k)
-        detail = (0.85 * c) * (L - b1) + (0.55 * c) * (b1 - b2) + (0.30 * c) * (b2 - b3)
+        b1 = cv2.GaussianBlur(L, (0, 0), 0.85 * k)
+        b2 = cv2.GaussianBlur(L, (0, 0), 2.1 * k)
+        b3 = cv2.GaussianBlur(L, (0, 0), 5.5 * k)
+        detail = (0.82 * c) * (L - b1) + (0.52 * c) * (b1 - b2) + (0.28 * c) * (b2 - b3)
         if skin is not None:
-            detail = detail * (1.0 - 0.6 * skin)
+            detail = detail * (1.0 - 0.58 * skin)
         out = L + detail
         ker = np.ones((3, 3), np.uint8)
-        lo = cv2.erode(L, ker) - 10.0
-        hi = cv2.dilate(L, ker) + 10.0
+        lo = cv2.erode(L, ker) - 9.0
+        hi = cv2.dilate(L, ker) + 9.0
         L = np.minimum(np.maximum(out, lo), hi)
         del b1, b2, b3, out, lo, hi
 
     hl = float(np.clip(highlights, 0, 100)) / 100.0
     if hl > 0.01:
         t = np.clip(L / 255.0, 0.0, 1.0)
-        L = L + 255.0 * hl * 0.16 * 4.0 * t * t * (1.0 - t)
+        L = L + 255.0 * hl * 0.15 * 4.0 * t * t * (1.0 - t)
 
     lab[:, :, 0] = np.clip(L, 0, 255).astype(np.uint8)
     res = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
     v = float(np.clip(vividness, 0, 100)) / 100.0
-    colored = _saturation(_vibrance(res, 0.8 * v), 1.0 + 0.16 * v)
+    colored = _saturation(_vibrance(res, 0.78 * v), 1.0 + 0.14 * v)
     if skin is not None:
         m = (0.85 * skin)[:, :, None]
         colored = np.clip(
@@ -593,7 +579,7 @@ def _finish(bgr, scale, clarity, highlights, vividness, skin=None):
 
 
 # ----------------------------------------------------------------------
-# Modes (names match config.MODES)
+# Mode functions (new modes + legacy aliases)
 # ----------------------------------------------------------------------
 def _mode_smart(img, s, info):
     noise_need = float(np.clip((info["noise"] - 2.0) / 6.0, 0, 1))
@@ -603,63 +589,100 @@ def _mode_smart(img, s, info):
     if info["low_contrast"]:
         img = _auto_contrast(img)
     img = _auto_brightness(img)
-    img = _shadows_highlights(img, 0.2 + 0.4 * s, (0.15 + 0.3 * s) if info["blown"] else 0.08)
-    img = _clahe(img, 1.0 + 1.5 * s)
-    img = _vibrance(img, 0.2 + 0.35 * s)
-    img = _saturation(img, 1.03 + 0.1 * s)
+    img = _shadows_highlights(img, 0.25 + 0.4 * s, (0.15 + 0.3 * s) if info["blown"] else 0.10)
+    img = _clahe(img, 0.95 + 1.15 * s)
+    img = _vibrance(img, 0.22 + 0.32 * s)
+    img = _saturation(img, 1.03 + 0.08 * s)
     return _smart_sharpen(img, info["blur_need"], s)
 
 
-def _mode_auto(img, s):
-    need = _blur_need_quick(img)
-    img = _denoise(img, 0.3 * s)
+def _mode_fast(img, s, info=None):
+    need = info["blur_need"] if info else _blur_need_quick(img)
     img = _auto_contrast(img)
     img = _auto_brightness(img)
-    img = _shadows_highlights(img, 0.25 + 0.35 * s, 0.2 + 0.3 * s)
-    img = _clahe(img, 1.2 + 1.5 * s)
-    img = _vibrance(img, 0.3 + 0.4 * s)
-    img = _saturation(img, 1.06 + 0.12 * s)
+    img = _shadows_highlights(img, 0.2 + 0.25 * s, 0.15)
+    img = _clahe(img, 0.9 + 0.9 * s)
+    img = _vibrance(img, 0.25 + 0.25 * s)
+    return _smart_sharpen(img, need * 0.85, s)
+
+
+def _mode_hd(img, s, info=None):
+    need = info["blur_need"] if info else _blur_need_quick(img)
+    img = _denoise(img, 0.28 * s)
+    img = _auto_contrast(img)
+    img = _auto_brightness(img)
+    img = _shadows_highlights(img, 0.3 + 0.35 * s, 0.2 + 0.2 * s)
+    img = _clahe(img, 1.05 + 1.2 * s)
+    img = _vibrance(img, 0.3 + 0.35 * s)
+    img = _saturation(img, 1.04 + 0.10 * s)
     return _smart_sharpen(img, need, s)
 
 
-def _mode_sharpen(img, s):
+def _mode_ultra_hd(img, s, info=None):
+    """Balanced prep so Real-ESRGAN AI super-resolution recovers crisp textures cleanly."""
+    noise_need = float(np.clip(((info["noise"] if info else 2.5) - 2.0) / 6.0, 0.15, 1.0))
+    img = _denoise(img, noise_need * (0.35 + 0.4 * s))
+    if info and info["cast"]:
+        img = _gray_world(img, 0.4 + 0.3 * s)
+    if not info or info["low_contrast"]:
+        img = _auto_contrast(img)
+    img = _auto_brightness(img)
+    img = _shadows_highlights(img, 0.3 + 0.35 * s, 0.2)
+    img = _clahe(img, 0.9 + 1.0 * s)
+    img = _vibrance(img, 0.28 + 0.32 * s)
+    return _unsharp(img, 0.25 + 0.35 * s, 1.0)
+
+
+def _mode_pro_ai(img, s, info=None):
+    """Gentle pre-AI normalization; leaves heavy deblur/upscale to NAFNet + Real-ESRGAN."""
+    noise_need = float(np.clip(((info["noise"] if info else 2.5) - 2.2) / 6.0, 0.10, 0.85))
+    img = _denoise(img, noise_need * (0.3 + 0.35 * s))
+    if info and info["cast"]:
+        img = _gray_world(img, 0.45)
+    img = _auto_brightness(img)
+    img = _shadows_highlights(img, 0.28 + 0.3 * s, 0.18)
+    img = _vibrance(img, 0.25 + 0.3 * s)
+    return img
+
+
+def _mode_portrait(img, s, info=None):
+    img = _denoise(img, 0.24 * s)
+    img = _auto_brightness(img, target=128)
+    img = _shadows_highlights(img, 0.35 + 0.3 * s, 0.18)
+    img = _clahe(img, 0.75 + 0.75 * s)
+    img = _vibrance(img, 0.22 + 0.25 * s)
+    return _unsharp(img, 0.28 + 0.42 * s, 1.1)
+
+
+def _mode_old_photo(img, s, info=None):
+    img = _remove_specks(img, 0.4 + 0.5 * s)
+    img = _denoise(img, 0.55 * s)
+    img = _gray_world(img, 0.55 + 0.35 * s)
+    img = _auto_contrast(img, 0.5, 99.5)
+    img = _auto_brightness(img)
+    img = _clahe(img, 1.3 + 1.2 * s)
+    return _unsharp(img, 0.45 + 0.8 * s, 1.25)
+
+
+def _mode_sharpen(img, s, info=None):
     img = _denoise(img, 0.2 * s)
-    img = _unsharp(img, 0.5 + 1.3 * s, 1.5)
+    img = _unsharp(img, 0.5 + 1.25 * s, 1.5)
     img = _unsharp(img, 0.25 + 0.5 * s, 0.6)
     return _clahe(img, 0.8 + 0.8 * s)
 
 
-def _mode_denoise(img, s):
+def _mode_denoise(img, s, info=None):
     img = _denoise(img, 0.4 + 0.6 * s)
     img = _auto_brightness(img)
     return _unsharp(img, 0.25 + 0.3 * s, 1.0)
 
 
-def _mode_old_photo(img, s):
-    img = _remove_specks(img, 0.4 + 0.5 * s)
-    img = _denoise(img, 0.6 * s)
-    img = _gray_world(img, 0.5 + 0.4 * s)
-    img = _auto_contrast(img, 0.5, 99.5)
-    img = _auto_brightness(img)
-    img = _clahe(img, 1.5 + 1.5 * s)
-    return _unsharp(img, 0.5 + 0.9 * s, 1.3)
-
-
-def _mode_portrait(img, s):
-    img = _denoise(img, 0.25 * s)
-    img = _auto_contrast(img)
-    img = _auto_brightness(img)
-    img = _clahe(img, 0.8 + 0.8 * s)
-    img = _saturation(img, 1.0 + 0.1 * s)
-    return _unsharp(img, 0.25 + 0.45 * s, 1.2)
-
-
-def _mode_colorful(img, s):
+def _mode_colorful(img, s, info=None):
     img = _denoise(img, 0.2 * s)
     img = _auto_contrast(img)
-    img = _clahe(img, 1.0 + 1.0 * s)
-    img = _saturation(img, 1.15 + 0.6 * s)
-    return _unsharp(img, 0.35 + 0.5 * s, 1.2)
+    img = _clahe(img, 1.0 + 0.9 * s)
+    img = _saturation(img, 1.15 + 0.5 * s)
+    return _unsharp(img, 0.35 + 0.45 * s, 1.2)
 
 
 def _blur_need_quick(bgr):
@@ -672,7 +695,14 @@ def _blur_need_quick(bgr):
 
 
 _MODE_FUNCTIONS = {
-    "Auto Enhance": _mode_auto,
+    "Fast Enhancement": _mode_fast,
+    "HD Enhancement": _mode_hd,
+    "Ultra HD Enhancement": _mode_ultra_hd,
+    "Professional AI Restoration": _mode_pro_ai,
+    "Portrait Enhancement": _mode_portrait,
+    "Old Photo Restoration": _mode_old_photo,
+    # Legacy aliases preserved for backward compatibility
+    "Auto Enhance": _mode_hd,
     "Sharpen (Blurry photo)": _mode_sharpen,
     "Denoise (Noisy photo)": _mode_denoise,
     "Old Photo Restore": _mode_old_photo,
@@ -695,26 +725,34 @@ def enhance_image(
     info=None,
     upscaler=None,
 ):
-    """Run traditional enhancement + optional AI upscaler and return (PIL.Image, report)."""
+    """
+    Intelligent analysis-driven restoration pipeline:
+      1) Analyze photo if needed
+      2) Apply mode-specific denoising, shadow/highlight recovery, color & prep
+      3) Apply gentle face detail & lighting (preserving identity)
+      4) Apply genuine AI deblurring + super-resolution + optional GFPGAN (via `upscaler`)
+      5) Final micro-detail polish (eyes/hair/clothing sharp, skin natural) + post-face light
+    """
     mode = mode or config.SMART_MODE
     s = float(np.clip(strength, 0, 100)) / 100.0
     bgr = _pil_to_cv(img)
 
-    smart = mode == config.SMART_MODE
-    if smart and info is None:
+    if info is None:
         info = analyze_image(img)
 
-    if smart:
+    if mode == config.SMART_MODE:
         bgr = _mode_smart(bgr, s, info)
         clarity = clarity * (0.55 + 0.45 * info["blur_need"] + 0.15)
     else:
-        bgr = _MODE_FUNCTIONS.get(mode, _mode_auto)(bgr, s)
+        fn = _MODE_FUNCTIONS.get(mode, _mode_hd)
+        bgr = fn(bgr, s, info)
 
+    is_portrait_mode = mode in ("Portrait Enhancement", "Portrait Boost")
     faces_found = 0
-    if face_fix or mode == "Portrait Boost":
+    if face_fix or is_portrait_mode:
         faces = _detect_faces(bgr)
-        smooth = (0.10 + 0.2 * s) if mode == "Portrait Boost" else (0.04 + 0.08 * s)
-        bgr, faces_found = _enhance_faces(bgr, faces, smooth=smooth, sharp=0.3 + 0.4 * s)
+        smooth = (0.08 + 0.16 * s) if is_portrait_mode else (0.04 + 0.07 * s)
+        bgr, faces_found = _enhance_faces(bgr, faces, smooth=smooth, sharp=0.32 + 0.38 * s)
         bgr = _face_glow(bgr, face_glow / 100.0, faces)
 
     ai_used, ai_error = False, None
@@ -729,10 +767,10 @@ def enhance_image(
     elif scale > 1.001:
         bgr = _upscale_classic(bgr, scale)
 
-    skin = _skin_mask(bgr) if (face_fix or mode == "Portrait Boost") else None
+    skin = _skin_mask(bgr) if (face_fix or is_portrait_mode) else None
     bgr = _finish(bgr, scale, clarity, highlights, vividness, skin)
 
-    if (face_fix or mode == "Portrait Boost") and face_light > 0:
+    if (face_fix or is_portrait_mode) and face_light > 0:
         bgr = _face_light_after(bgr, face_light / 100.0, skin=skin)
 
     out = _cv_to_pil(bgr)

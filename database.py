@@ -1,7 +1,7 @@
 """
 NEXORA Smart Image Lab - database.py
-SQLite storage and safe schema migrations for users and enhancement history,
-with strict per-user isolation and automatic 48-hour image cleanup.
+SQLite storage and safe schema migrations for users, persistent sessions,
+login history, and enhancement history (with automatic 48-hour image cleanup).
 """
 import sqlite3
 from datetime import datetime, timedelta
@@ -27,10 +27,10 @@ def _table_columns(conn, table_name):
 def init_db():
     """
     Create tables if missing and safely migrate existing SQLite schemas
-    without deleting or overwriting existing records.
+    without deleting or overwriting any existing accounts or history.
     """
     with get_connection() as conn:
-        # 1. History table (preserve existing schema + migrate new columns)
+        # 1. History table
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS history (
@@ -56,7 +56,7 @@ def init_db():
         if "output_height" not in h_cols:
             conn.execute("ALTER TABLE history ADD COLUMN output_height INTEGER")
 
-        # 2. Users table (preserve legacy columns + migrate email & bcrypt hash)
+        # 2. Users table
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS users (
@@ -80,14 +80,136 @@ def init_db():
         if "settings" not in u_cols:
             conn.execute("ALTER TABLE users ADD COLUMN settings TEXT NOT NULL DEFAULT '{}'")
 
+        # 3. Persistent sessions table (stores SHA-256 hash of session token only)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_email   TEXT    NOT NULL,
+                token_hash   TEXT    NOT NULL UNIQUE,
+                remember_me  INTEGER NOT NULL DEFAULT 1,
+                created_at   TEXT    NOT NULL,
+                expires_at   TEXT    NOT NULL,
+                last_seen_at TEXT    NOT NULL,
+                revoked      INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+
+        # 4. Login history table
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS login_history (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_email TEXT NOT NULL,
+                status     TEXT NOT NULL,
+                method     TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL AND email != ''"
         )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_history_owner ON history(owner)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_email)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_login_history_user ON login_history(user_email)")
+
+
+# ----------------------------------------------------------------------
+# Persistent session & login-history operations
+# ----------------------------------------------------------------------
+def create_session(user_email: str, token_hash: str, ttl_hours: int, remember_me: bool = True):
+    now = datetime.now()
+    expires = now + timedelta(hours=int(ttl_hours))
+    now_s = now.isoformat(timespec="seconds")
+    exp_s = expires.isoformat(timespec="seconds")
+    with get_connection() as conn:
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_history_owner ON history(owner)"
+            """
+            INSERT INTO user_sessions
+                (user_email, token_hash, remember_me, created_at, expires_at, last_seen_at, revoked)
+            VALUES (?, ?, ?, ?, ?, ?, 0)
+            """,
+            (user_email.lower(), token_hash, 1 if remember_me else 0, now_s, exp_s, now_s),
+        )
+    return exp_s
+
+
+def get_valid_session(token_hash: str):
+    if not token_hash:
+        return None
+    now_s = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT s.*, u.full_name, u.email, u.username
+            FROM user_sessions s
+            JOIN users u ON LOWER(COALESCE(NULLIF(u.email, ''), u.username)) = LOWER(s.user_email)
+            WHERE s.token_hash = ? AND s.revoked = 0 AND s.expires_at > ?
+            LIMIT 1
+            """,
+            (token_hash, now_s),
+        ).fetchone()
+        if row is not None:
+            conn.execute(
+                "UPDATE user_sessions SET last_seen_at = ? WHERE id = ?",
+                (now_s, row["id"]),
+            )
+            return dict(row)
+    return None
+
+
+def revoke_session(token_hash: str):
+    if not token_hash:
+        return
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE user_sessions SET revoked = 1 WHERE token_hash = ?",
+            (token_hash,),
         )
 
 
+def revoke_all_user_sessions(user_email: str):
+    if not user_email:
+        return
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE user_sessions SET revoked = 1 WHERE LOWER(user_email) = ?",
+            (user_email.strip().lower(),),
+        )
+
+
+def log_login_event(user_email: str, status: str, method: str = "password"):
+    now_s = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO login_history (user_email, status, method, created_at) VALUES (?, ?, ?, ?)",
+            ((user_email or "").strip().lower(), status, method, now_s),
+        )
+
+
+def get_login_history(user_email: str, limit: int = 10):
+    if not user_email:
+        return []
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT status, method, created_at
+            FROM login_history
+            WHERE LOWER(user_email) = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (user_email.strip().lower(), int(limit)),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ----------------------------------------------------------------------
+# Image enhancement history operations (48-hour auto-cleanup)
+# ----------------------------------------------------------------------
 def add_record(
     original_name,
     mode,
@@ -143,7 +265,6 @@ def get_history(limit=30, owner=None):
 
 
 def _delete_files(*paths):
-    """Delete image files safely (no error if already missing)."""
     for p in paths:
         if not p:
             continue
@@ -178,7 +299,7 @@ def delete_record(record_id, owner=None):
 
 
 def cleanup_expired():
-    """Delete every record (and its files) older than config.RETENTION_HOURS."""
+    """Delete expired history images and expired persistent sessions."""
     now = datetime.now().isoformat(timespec="seconds")
     removed = 0
     with get_connection() as conn:
@@ -190,4 +311,8 @@ def cleanup_expired():
             _delete_files(row["original_path"], row["enhanced_path"])
             conn.execute("DELETE FROM history WHERE id = ?", (row["id"],))
             removed += 1
+        conn.execute(
+            "DELETE FROM user_sessions WHERE expires_at <= ? OR revoked = 1",
+            (now,),
+        )
     return removed

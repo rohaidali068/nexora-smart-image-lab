@@ -25,38 +25,44 @@ DB_PATH = BASE_DIR / "nexora.db"
 # ----------------------------------------------------------------------
 ALLOWED_TYPES = ["jpg", "jpeg", "png", "webp"]
 MAX_UPLOAD_MB = 20
-MAX_INPUT_SIDE = 1280       # uploaded photos are shrunk to this (longest side)
-MAX_OUTPUT_SIDE = 3840      # allows true 4K output while bounding memory safely
-UHD_SIDE = 3840             # "4K Ultra HD" = 3840 pixels on the longest side
+MAX_INPUT_SIDE = 1280       # uploaded photos are capped to this for safe memory usage
+MAX_OUTPUT_SIDE = 3840      # allows true 4K export while bounding RAM safely
+UHD_SIDE = 3840             # "4K Export" = 3840 pixels on the longest side
 
 # ----------------------------------------------------------------------
-# Output size choices (shown in the sidebar & Pro Studio AI Ultra Restore)
+# Output resolution choices
 # ----------------------------------------------------------------------
-SIZE_OPTIONS = ["Original size", "2x bigger", "4x bigger", "4K Ultra HD"]
+SIZE_OPTIONS = [
+    "Original Resolution",
+    "2x Upscaling",
+    "4x Upscaling",
+    "4K Export",
+]
 
 STUDIO_AI_SCALES = [
-    "Original resolution restoration",
-    "2x AI Upscale",
-    "4x AI Upscale",
-    "4K Ultra HD",
+    "Original Resolution",
+    "2x Upscaling",
+    "4x Upscaling",
+    "4K Export",
 ]
 
 # ----------------------------------------------------------------------
-# Enhancement modes. The names here must match enhancement_engine.py
+# Enhancement modes (preserved + new Remini/Wink-inspired modes)
 # ----------------------------------------------------------------------
 SMART_MODE = "Smart Auto (recommended)"
 
 MODES = {
-    SMART_MODE: "NEXORA analyzes your photo and picks the best fixes automatically.",
-    "Auto Enhance": "Balanced improvement for most photos.",
-    "Sharpen (Blurry photo)": "Brings back detail and edges in blurry photos.",
-    "Denoise (Noisy photo)": "Removes grain and noise, good for night or low-light photos.",
-    "Old Photo Restore": "Fixes fading, scratches and low contrast in old photos.",
-    "Portrait Boost": "Smooths skin lightly and sharpens eyes and details of faces.",
-    "Colorful Pop": "Makes colors richer and more vivid.",
+    SMART_MODE: "Analyzes blur, noise, compression, lighting & faces to pick optimal fixes automatically.",
+    "Fast Enhancement": "Quick crispness, lighting balance, and natural color clarity on CPU.",
+    "HD Enhancement": "Balanced multi-stage restoration, edge clarity, and clean 2x/HD detail.",
+    "Ultra HD Enhancement": "Deep texture recovery with Real-ESRGAN AI super-resolution and micro-detail.",
+    "Professional AI Restoration": "Full AI pipeline: NAFNet deblurring (when available) + Real-ESRGAN + polish.",
+    "Portrait Enhancement": "Crisp eyes, hair & natural skin texture while strictly preserving real identity.",
+    "Old Photo Restoration": "Reduces scratches, noise, fading, and color casts in aged photographs.",
 }
 
 # ----------------------------------------------------------------------
-# Storage
+# Storage & Session persistence
 # ----------------------------------------------------------------------
 RETENTION_HOURS = 48         # images are deleted automatically after this time
+REMEMBER_ME_DAYS = 30        # persistent cookie session lifetime when Remember Me is enabled

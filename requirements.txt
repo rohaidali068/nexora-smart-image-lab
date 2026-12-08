@@ -1,6 +1,8 @@
-streamlit
-pillow
-numpy
-opencv-python-headless
-onnxruntime
-bcrypt
+streamlit>=1.37.0
+numpy>=1.24.0
+Pillow>=10.0.0
+opencv-python-headless>=4.8.0
+pandas>=2.0.0
+onnxruntime>=1.17.0
+bcrypt>=4.1.0
+extra-streamlit-components>=0.1.71

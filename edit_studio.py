@@ -1,12 +1,7 @@
 """
 NEXORA Smart Image Lab - edit_studio.py
-NEXORA PRO STUDIO: non-destructive manual editing + Real-ESRGAN AI Ultra Restore.
-
-* Two-column desktop workspace (Left: large preview / comparison / zoom / dimensions / download;
-  Right: collapsible single-active-tool panel). Stacks vertically on mobile.
-* Original uploaded image is preserved intact; all preview & export outputs rebuild cleanly
-  from the original source (or AI-restored base when AI Ultra Restore is applied).
-* Preserves Undo, Redo, Smart Auto, Real Measurements, JSON Preset Save/Load, and PNG/JPEG/WEBP export.
+NEXORA PRO STUDIO: non-destructive manual editing + Real-ESRGAN/NAFNet AI Ultra Restore
++ separate Background Blur and Background Remover & Changer tools (U2-Net ONNX).
 """
 import io
 import json
@@ -18,19 +13,21 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
-from PIL import Image
+from PIL import Image, ImageOps
 
 import config
 import ml_engine
+import segmentation_engine
 from enhancement_engine import analyze_image, _noise_sigma
 
 # ----------------------------------------------------------------------
-# Parameter metadata: (key, label, min, max, default, step, help)
+# Parameter metadata
 # ----------------------------------------------------------------------
 PARAMS = [
     ("brightness", "Brightness", -100, 100, 0, 1, "Adjust overall lightness (-100 to +100)."),
     ("contrast", "Contrast", -100, 100, 0, 1, "Increase or soften tonal contrast (-100 to +100)."),
     ("sharpness", "Sharpness", 0, 100, 0, 1, "Crisp fine edges using luminance-only sharpening (0 to 100)."),
+    ("clarity", "Clarity", -100, 100, 0, 1, "Mid-tone local texture contrast (-100 to +100)."),
     ("blur", "Blur", 0.0, 20.0, 0.0, 0.5, "Smooth Gaussian blur radius (0 to 20)."),
     ("grayscale", "Grayscale", False, True, False, True, "Convert photo to black & white."),
     ("rotate", "Rotation (degrees)", 0, 270, 0, 90, "Rotate photo clockwise (0, 90, 180, 270)."),
@@ -45,7 +42,6 @@ PARAMS = [
     ("vibrance", "Vibrance", -100, 100, 0, 1, "Lift muted colors without oversaturating skin tones."),
     ("tint", "Tint", -100, 100, 0, 1, "Shift green (-100) to magenta (+100)."),
     ("dehaze", "Dehaze", 0, 100, 0, 1, "Cut through fog and atmospheric haze (0 to 100)."),
-    ("clarity", "Clarity", -100, 100, 0, 1, "Mid-tone local texture contrast (-100 to +100)."),
     ("gamma", "Gamma", 0.5, 2.0, 1.0, 0.01, "Mid-tone brightness curve (0.5 to 2.0)."),
     ("fade", "Fade", 0, 100, 0, 1, "Soft matte film blacks (0 to 100)."),
     ("vignette", "Vignette", -100, 100, 0, 1, "Darken (+100) or brighten (-100) outer edges."),
@@ -53,11 +49,21 @@ PARAMS = [
     ("crop_bottom", "Crop Bottom (%)", 0, 45, 0, 1, "Trim percentage from the bottom edge."),
     ("crop_left", "Crop Left (%)", 0, 45, 0, 1, "Trim percentage from the left edge."),
     ("crop_right", "Crop Right (%)", 0, 45, 0, 1, "Trim percentage from the right edge."),
+    # Separate Tool: Background Blur
+    ("bg_blur_on", "Enable AI Background Blur", False, True, False, True, "Keep subject sharp and blur only background."),
+    ("bg_blur_amount", "Blur Intensity", 0, 50, 20, 1, "Portrait bokeh depth blur strength."),
+    ("bg_blur_feather", "Edge Feather", 0, 10, 3, 1, "Softens boundary around hair and clothing."),
+    ("bg_blur_warmth", "Background Warmth", -20, 20, 0, 1, "Subtle cool/warm tone on blurred background."),
+    # Separate Tool: Background Remover & Changer
+    ("bg_rem_on", "Enable Background Remover / Changer", False, True, False, True, "Remove or replace background using U2-Net AI."),
+    ("bg_rem_feather", "Subject Edge Feather", 0, 10, 3, 1, "Smooths cutout border around hair & shoulders."),
+    ("bg_rem_scale", "Subject Size (%)", 40, 160, 100, 2, "Resize subject on the new background."),
+    ("bg_rem_x", "Subject Horizontal (%)", -50, 50, 0, 1, "Move subject left or right."),
+    ("bg_rem_y", "Subject Vertical (%)", -50, 50, 0, 1, "Move subject up or down."),
 ]
 DEFAULTS = {p[0]: p[4] for p in PARAMS}
 META = {p[0]: p for p in PARAMS}
 
-# 15 core Pro Studio tools + dedicated Clarity + Tone & Film FX in a clean collapsible list
 TOOLS = [
     ("brightness", "☀️ Brightness", ["brightness"]),
     ("contrast", "🎚️ Contrast", ["contrast"]),
@@ -74,12 +80,21 @@ TOOLS = [
     ("noise", "🔇 Noise Reduction", ["noise"]),
     ("color_enhance", "🌈 Color Enhancement", ["vibrance", "tint", "dehaze"]),
     ("crop", "✂️ Crop", ["crop_top", "crop_bottom", "crop_left", "crop_right"]),
-    ("ai_restore", "🤖 AI Ultra Restore (Real-ESRGAN)", []),
+    ("bg_blur", "🫧 Background Blur", ["bg_blur_on", "bg_blur_amount", "bg_blur_feather", "bg_blur_warmth"]),
+    ("bg_remover", "🪄 Background Remover & Changer", ["bg_rem_on", "bg_rem_feather", "bg_rem_scale", "bg_rem_x", "bg_rem_y"]),
+    ("ai_restore", "🤖 AI Ultra Restore (Real-ESRGAN / Deblur)", []),
     ("tone_fx", "🎞️ Tone & Film FX (Gamma / Fade / Vignette)", ["gamma", "fade", "vignette"]),
 ]
 
 PREVIEW_SIDE = 1000
 FORMATS = {"PNG": ("png", "image/png"), "JPEG": ("jpg", "image/jpeg"), "WEBP": ("webp", "image/webp")}
+
+BG_CHOICE_OPTIONS = (
+    ["Transparent (PNG)"]
+    + list(segmentation_engine.SOLID_BG_PRESETS.keys())
+    + segmentation_engine.GRADIENT_BG_PRESETS
+    + ["Custom Color", "Custom Uploaded Image"]
+)
 
 
 # ----------------------------------------------------------------------
@@ -112,15 +127,11 @@ def _dehaze(x, amount):
 
 
 def apply_adjustments(rgb, params, cache=None):
-    """
-    Apply all edits non-destructively starting from `rgb` (never mutates `rgb`).
-    Returns a fresh uint8 RGB array.
-    """
+    """Apply geometric + tonal adjustments non-destructively starting from `rgb`."""
     p = dict(DEFAULTS)
     p.update(params or {})
     out = rgb
 
-    # 1) Crop (percentage-based so preview & full-resolution export stay identical)
     h0, w0 = out.shape[:2]
     y0 = int(round(h0 * p["crop_top"] / 100.0))
     y1 = h0 - int(round(h0 * p["crop_bottom"] / 100.0))
@@ -129,7 +140,6 @@ def apply_adjustments(rgb, params, cache=None):
     if y1 - y0 >= 16 and x1 - x0 >= 16 and (y0 > 0 or y1 < h0 or x0 > 0 or x1 < w0):
         out = out[y0:y1, x0:x1]
 
-    # 2) Rotate & Flip
     rot = int(p["rotate"]) % 360
     if rot == 90:
         out = cv2.rotate(out, cv2.ROTATE_90_CLOCKWISE)
@@ -144,7 +154,6 @@ def apply_adjustments(rgb, params, cache=None):
 
     h, w = out.shape[:2]
 
-    # 3) Noise reduction (cached)
     if p["noise"] > 0:
         key = ("dn", id(rgb), out.shape, rot, bool(p["flip_h"]), bool(p["flip_v"]),
                p["crop_top"], p["crop_bottom"], p["crop_left"], p["crop_right"], int(p["noise"]))
@@ -157,7 +166,6 @@ def apply_adjustments(rgb, params, cache=None):
                 np.ascontiguousarray(out), None, strength, strength, 5 if big else 7, 11 if big else 21
             )
             if cache is not None:
-                cache.clear()
                 cache[key] = out
 
     tone_keys = (
@@ -172,13 +180,10 @@ def apply_adjustments(rgb, params, cache=None):
 
     if p["exposure"]:
         x = np.power(np.power(np.clip(x, 0, 1), 2.2) * (2.0 ** p["exposure"]), 1.0 / 2.2)
-
     if p["dehaze"] > 0:
         x = _dehaze(np.clip(x, 0, 1), p["dehaze"] / 100.0)
-
     if p["brightness"]:
         x = x + (p["brightness"] / 100.0) * 0.4
-
     if p["gamma"] != 1.0:
         x = np.power(np.clip(x, 0, 1), 1.0 / p["gamma"])
 
@@ -252,6 +257,74 @@ def apply_adjustments(rgb, params, cache=None):
     return np.clip(x * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
 
+def _get_cached_mask(rgb_geom: np.ndarray, params: dict, feather: int, tag: str = "prev"):
+    ss = st.session_state
+    cache = ss.setdefault("ps_seg_cache", {})
+    key = (
+        tag,
+        ss.get("ps_src_id"),
+        bool(ss.get("ps_ai_applied")),
+        rgb_geom.shape,
+        int(params["rotate"]) % 360,
+        bool(params["flip_h"]),
+        bool(params["flip_v"]),
+        int(params["crop_top"]),
+        int(params["crop_bottom"]),
+        int(params["crop_left"]),
+        int(params["crop_right"]),
+        int(feather),
+    )
+    if key in cache:
+        return cache[key]
+    mask = segmentation_engine.predict_subject_mask(rgb_geom, edge_feather=int(feather))
+    if len(cache) > 4:
+        cache.clear()
+    cache[key] = mask
+    return mask
+
+
+def apply_studio_pipeline(rgb_base: np.ndarray, params: dict, tag: str = "prev"):
+    ss = st.session_state
+    arr = apply_adjustments(rgb_base, params, ss.get("ps_cache") if tag == "prev" else None)
+
+    if params.get("bg_blur_on") or params.get("bg_rem_on"):
+        try:
+            feather = (
+                int(params.get("bg_rem_feather", 3))
+                if params.get("bg_rem_on")
+                else int(params.get("bg_blur_feather", 3))
+            )
+            mask = _get_cached_mask(arr, params, feather=feather, tag=tag)
+
+            if params.get("bg_blur_on") and int(params.get("bg_blur_amount", 0)) > 0:
+                arr = segmentation_engine.apply_background_blur(
+                    arr,
+                    mask,
+                    blur_intensity=int(params["bg_blur_amount"]),
+                    depth_warmth=int(params.get("bg_blur_warmth", 0)),
+                )
+
+            if params.get("bg_rem_on"):
+                bg_choice = ss.get("ps_bg_choice", "Transparent (PNG)")
+                custom_col = ss.get("ps_bg_hex", "#FFFFFF")
+                custom_bg = ss.get("ps_bg_custom_arr")
+                arr = segmentation_engine.apply_background_replace(
+                    arr,
+                    mask,
+                    bg_choice=bg_choice,
+                    custom_color=custom_col,
+                    custom_bg_rgb=custom_bg,
+                    scale_pct=int(params.get("bg_rem_scale", 100)),
+                    offset_x=int(params.get("bg_rem_x", 0)),
+                    offset_y=int(params.get("bg_rem_y", 0)),
+                )
+            ss["ps_seg_error"] = None
+        except Exception as exc:
+            ss["ps_seg_error"] = str(exc)
+
+    return arr
+
+
 def suggest_params(info):
     p = dict(DEFAULTS)
     factor = (118.0 / max(info["brightness"], 15.0)) ** 0.75
@@ -268,6 +341,8 @@ def suggest_params(info):
 
 
 def measure(rgb):
+    if rgb.shape[2] == 4:
+        rgb = rgb[:, :, :3]
     h, w = rgb.shape[:2]
     lum = _luma(rgb.astype(np.float32) / 255.0) * 255.0
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -286,15 +361,18 @@ def measure(rgb):
 
 
 def encode(arr, fmt, quality=95):
-    im = Image.fromarray(arr)
-    buf = io.BytesIO()
+    has_alpha = arr.ndim == 3 and arr.shape[2] == 4
     fmt = fmt.upper()
+    if has_alpha and fmt != "PNG":
+        fmt = "PNG"
+    im = Image.fromarray(arr, mode="RGBA" if has_alpha else "RGB")
+    buf = io.BytesIO()
     if fmt == "PNG":
         im.save(buf, "PNG", compress_level=3)
     elif fmt == "JPEG":
-        im.save(buf, "JPEG", quality=int(quality), subsampling=0, optimize=True)
+        im.convert("RGB").save(buf, "JPEG", quality=int(quality), subsampling=0, optimize=True)
     elif fmt == "WEBP":
-        im.save(buf, "WEBP", quality=int(quality), method=4)
+        im.convert("RGB").save(buf, "WEBP", quality=int(quality), method=4)
     else:
         raise ValueError("Unsupported format")
     return buf.getvalue()
@@ -379,6 +457,8 @@ def _reset_all():
             ss["ps_prev_arr"] = np.array(prev)
     ss["ps_export"] = None
     ss["ps_cache"] = {}
+    ss["ps_seg_cache"] = {}
+    ss["ps_seg_error"] = None
 
 
 def _smart_auto():
@@ -417,6 +497,8 @@ def _set_source(img, name, sig):
     ss["ps_undo"], ss["ps_redo"] = [], []
     ss["ps_export"] = None
     ss["ps_cache"] = {}
+    ss["ps_seg_cache"] = {}
+    ss["ps_seg_error"] = None
     ss["ps_active_tool"] = None
     try:
         ss["ps_info"] = analyze_image(prev)
@@ -432,7 +514,8 @@ def _clear_source():
     ss = st.session_state
     for k in (
         "ps_orig", "ps_base_full", "ps_prev_arr", "ps_name", "ps_src_id",
-        "ps_info", "ps_m0", "ps_export", "ps_cache", "ps_ai_meta", "ps_ai_note",
+        "ps_info", "ps_m0", "ps_export", "ps_cache", "ps_seg_cache",
+        "ps_ai_meta", "ps_ai_note", "ps_seg_error",
     ):
         ss[k] = None
     ss["ps_ai_applied"] = False
@@ -455,18 +538,18 @@ def _tool_modified(keys):
 
 
 def _ai_scale_factor(label, w, h):
-    if label == "Original resolution restoration":
+    if label in ("Original Resolution", "Original resolution restoration"):
         return 1.0
-    if label == "2x AI Upscale":
+    if label in ("2x Upscaling", "2x AI Upscale"):
         s = 2.0
-    elif label == "4x AI Upscale":
+    elif label in ("4x Upscaling", "4x AI Upscale"):
         s = 4.0
     else:
         s = config.UHD_SIDE / float(max(w, h))
     return max(1.0, min(s, config.MAX_OUTPUT_SIDE / float(max(w, h))))
 
 
-def _run_studio_ai(scale_label, model_name, use_gfpgan):
+def _run_studio_ai(scale_label, model_name, use_deblur, use_gfpgan, gfp_strength):
     ss = st.session_state
     src_pil = ss["ps_orig"]
     w, h = src_pil.size
@@ -489,6 +572,8 @@ def _run_studio_ai(scale_label, model_name, use_gfpgan):
             scale=sc,
             model_name=model_name,
             face_restore=use_gfpgan,
+            face_strength=gfp_strength / 100.0,
+            deblur=use_deblur,
             progress=on_progress,
             cancel_check=on_cancel,
         )
@@ -501,8 +586,10 @@ def _run_studio_ai(scale_label, model_name, use_gfpgan):
         prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
         ss["ps_prev_arr"] = np.array(prev)
         ss["ps_cache"] = {}
+        ss["ps_seg_cache"] = {}
         ss["ps_export"] = None
-        ss["ps_ai_note"] = meta.get("gfpgan_note")
+        notes = [n for n in (meta.get("deblur_note"), meta.get("gfpgan_note")) if n]
+        ss["ps_ai_note"] = " | ".join(notes) if notes else None
         return True
     except InterruptedError:
         prog_bar.empty()
@@ -520,7 +607,7 @@ def _run_studio_ai(scale_label, model_name, use_gfpgan):
 HEADER_HTML = (
     '<div class="nx-card"><h3>🎨 NEXORA Pro Studio</h3>'
     '<span style="color:#9db4de">Non-destructive photo workspace. Select a tool on the right to adjust '
-    'only its controls, preview changes against the original image, and export full-resolution results.</span></div>'
+    'only its controls, separate backgrounds with AI, or run Real-ESRGAN + NAFNet restoration.</span></div>'
 )
 
 
@@ -536,10 +623,12 @@ def _studio(viewer_builder=None):
     ss.setdefault("ps_q", 95)
     ss.setdefault("ps_view_mode", "Live Preview")
     ss.setdefault("ps_active_tool", None)
+    ss.setdefault("ps_bg_choice", "Transparent (PNG)")
+    ss.setdefault("ps_bg_hex", "#FFFFFF")
 
     params = current_params()
     _track_history(params)
-    edited_prev = apply_adjustments(base_prev, params, ss.get("ps_cache"))
+    edited_prev = apply_studio_pipeline(base_prev, params, tag="prev")
 
     fw0, fh0 = base_full.size
     cy0 = int(round(fh0 * params["crop_top"] / 100.0))
@@ -568,6 +657,8 @@ def _studio(viewer_builder=None):
             f"**Current Output:** {out_w} × {out_h}px"
             + ("  •  🤖 AI Base Active" if ss.get("ps_ai_applied") else "")
         )
+        if ss.get("ps_seg_error"):
+            st.error(f"Background segmentation error: {ss['ps_seg_error']}")
 
         view_mode = st.radio(
             "Preview mode",
@@ -589,8 +680,8 @@ def _studio(viewer_builder=None):
         else:
             if viewer_builder is not None:
                 with st.spinner("Rendering full-resolution comparison viewer..."):
-                    full_arr = apply_adjustments(np.array(base_full), params, None)
-                    full_pil = Image.fromarray(full_arr)
+                    full_arr = apply_studio_pipeline(np.array(base_full), params, tag="full")
+                    full_pil = Image.fromarray(full_arr[:, :, :3] if full_arr.shape[2] == 4 else full_arr)
                     orig_cmp = orig_full
                     if orig_cmp.size != full_pil.size:
                         orig_cmp = orig_cmp.resize(full_pil.size, Image.LANCZOS)
@@ -611,21 +702,31 @@ def _studio(viewer_builder=None):
                 st.dataframe(df, use_container_width=True, hide_index=True)
 
         st.markdown("#### 💾 Download Edited Image")
+        transparent_active = bool(params.get("bg_rem_on")) and ss.get("ps_bg_choice") == "Transparent (PNG)"
         e1, e2, e3 = st.columns([1, 1, 1.2])
-        fmt = e1.selectbox("Format", list(FORMATS.keys()), key="ps_fmt")
+        fmt = e1.selectbox(
+            "Format",
+            ["PNG"] if transparent_active else list(FORMATS.keys()),
+            key="ps_fmt",
+        )
         quality = e2.slider("Quality", 60, 100, key="ps_q", disabled=(fmt == "PNG"))
         sig = json.dumps(
-            [params, fmt, int(quality), ss.get("ps_src_id"), bool(ss.get("ps_ai_applied")), (out_w, out_h)],
+            [
+                params, fmt, int(quality), ss.get("ps_src_id"),
+                bool(ss.get("ps_ai_applied")), (out_w, out_h),
+                ss.get("ps_bg_choice"), ss.get("ps_bg_hex"), ss.get("ps_bg_custom_sig"),
+            ],
             sort_keys=True,
         )
         if e3.button("Prepare Full Export", key="ps_prep", type="primary", use_container_width=True):
             with st.spinner("Rendering full-resolution output..."):
                 try:
-                    full_arr = apply_adjustments(np.array(base_full), params, None)
-                    ext, mime = FORMATS[fmt]
+                    full_arr = apply_studio_pipeline(np.array(base_full), params, tag="full")
+                    out_fmt = "PNG" if (full_arr.ndim == 3 and full_arr.shape[2] == 4) else fmt
+                    ext, mime = FORMATS[out_fmt]
                     ss["ps_export"] = {
                         "sig": sig,
-                        "data": encode(full_arr, fmt, quality),
+                        "data": encode(full_arr, out_fmt, quality),
                         "mime": mime,
                         "name": f"{Path(ss.get('ps_name') or 'photo').stem}_pro_studio.{ext}",
                         "size": (full_arr.shape[1], full_arr.shape[0]),
@@ -677,43 +778,107 @@ def _studio(viewer_builder=None):
 
             if is_open:
                 with st.container(border=True):
-                    if tool_id == "ai_restore":
+                    if tool_id == "bg_blur":
+                        seg_info = segmentation_engine.seg_status()
+                        if not seg_info["available"]:
+                            st.error(seg_info["error"])
+                        else:
+                            st.caption("AI Segmentation: **U2-Net Portable (ONNX)** — keeps person/subject sharp.")
+                            if seg_info.get("note"):
+                                st.caption(seg_info["note"])
+                            for k in tool_keys:
+                                _render_tool_control(k)
+
+                    elif tool_id == "bg_remover":
+                        seg_info = segmentation_engine.seg_status()
+                        if not seg_info["available"]:
+                            st.error(seg_info["error"])
+                        else:
+                            st.caption("AI Cutout: **U2-Net Portable (ONNX)** — supports transparent PNG & custom backgrounds.")
+                            if seg_info.get("note"):
+                                st.caption(seg_info["note"])
+                            _render_tool_control("bg_rem_on")
+                            bg_choice = st.selectbox("Replacement Background", BG_CHOICE_OPTIONS, key="ps_bg_choice")
+                            if bg_choice == "Custom Color":
+                                st.color_picker("Pick background color", key="ps_bg_hex")
+                            elif bg_choice == "Custom Uploaded Image":
+                                cbg = st.file_uploader("Upload replacement background image", type=None, key="ps_bg_upload")
+                                if cbg is not None:
+                                    csig = f"{cbg.name}:{cbg.size}"
+                                    if csig != ss.get("ps_bg_custom_sig"):
+                                        try:
+                                            bg_im = ImageOps.exif_transpose(Image.open(cbg)).convert("RGB")
+                                            bg_im.thumbnail((config.UHD_SIDE, config.UHD_SIDE), Image.LANCZOS)
+                                            ss["ps_bg_custom_arr"] = np.array(bg_im)
+                                            ss["ps_bg_custom_sig"] = csig
+                                        except Exception as exc:
+                                            st.error(f"Could not read background image: {exc}")
+                            for k in ("bg_rem_feather", "bg_rem_scale", "bg_rem_x", "bg_rem_y"):
+                                _render_tool_control(k)
+
+                    elif tool_id == "ai_restore":
                         info_ai = ml_engine.ai_status(ss.get("ps_ai_model"))
                         if not info_ai["available"]:
                             st.error(info_ai["error"])
                         else:
                             st.caption(f"Engine: **Real-ESRGAN ONNX** • Device: **{info_ai['device']}**")
-                            ai_model = st.selectbox(
-                                "Real-ESRGAN Model",
-                                list(ml_engine.MODELS.keys()),
-                                key="ps_ai_model",
+                            ai_model = st.selectbox("Real-ESRGAN Model", list(ml_engine.MODELS.keys()), key="ps_ai_model")
+                            ai_scale = st.selectbox("Resolution Mode", config.STUDIO_AI_SCALES, key="ps_ai_scale")
+
+                            deb_ready = ml_engine.deblur_ready()
+                            use_deblur = st.toggle(
+                                "AI Deblurring (NAFNet ONNX)",
+                                value=False,
+                                key="ps_ai_deblur",
+                                help="Removes motion blur & JPEG blocking before upscaling.",
                             )
-                            ai_scale = st.selectbox(
-                                "Resolution Mode",
-                                config.STUDIO_AI_SCALES,
-                                key="ps_ai_scale",
-                            )
+                            if use_deblur and not deb_ready:
+                                st.warning("NAFNet model (~92 MB) not cached yet.")
+                                if st.button("⬇️ Download NAFNet (~92 MB)", key="ps_dl_nafnet"):
+                                    with st.spinner("Downloading deblurring_nafnet_2025may.onnx..."):
+                                        try:
+                                            ml_engine.download_deblur_model()
+                                            st.rerun()
+                                        except Exception as exc:
+                                            st.error(str(exc))
+
                             gfp_ready = ml_engine.gfpgan_ready()
                             use_gfp = st.toggle(
                                 "Optional Portrait Face Care (GFPGAN)",
                                 value=False,
                                 key="ps_ai_gfpgan",
-                                disabled=not gfp_ready,
-                                help=(
-                                    "Preserves real face identity, shape & skin tone. "
-                                    + (
-                                        "Ready (GFPGANv1.4.onnx found)."
-                                        if gfp_ready
-                                        else "Optional GFPGANv1.4.onnx (~340 MB) not placed in models/."
-                                    )
-                                ),
+                                help="Restores facial clarity & eyes while preserving original identity.",
                             )
+                            gfp_strength = st.slider(
+                                "GFPGAN Restoration Strength",
+                                15,
+                                85,
+                                45,
+                                key="ps_ai_gfp_str",
+                                disabled=not use_gfp,
+                            )
+                            if use_gfp and not gfp_ready:
+                                st.warning("GFPGANv1.4.onnx (~340 MB) is not downloaded yet.")
+                                if st.button("⬇️ Download GFPGAN (~340 MB)", key="ps_dl_gfp_studio"):
+                                    with st.spinner("Downloading GFPGANv1.4.onnx..."):
+                                        try:
+                                            ml_engine.download_gfpgan_model()
+                                            st.rerun()
+                                        except Exception as exc:
+                                            st.error(str(exc))
+
                             if info_ai.get("note"):
                                 st.caption(info_ai["note"])
 
                             c_run, c_rst = st.columns(2)
                             if c_run.button("🚀 Apply AI Ultra Restore", type="primary", use_container_width=True, key="ps_ai_go"):
-                                if _run_studio_ai(ai_scale, ai_model, use_gfp):
+                                if _run_studio_ai(
+                                    ai_scale,
+                                    ai_model,
+                                    use_deblur and ml_engine.deblur_ready(),
+                                    use_gfp and ml_engine.gfpgan_ready(),
+                                    gfp_strength,
+                                ):
                                     st.rerun()
                             if c_rst.button("↺ Reset AI", use_container_width=True, key="ps_ai_rst", disabled=not ss.get("ps_ai_applied")):
                                 ss["ps_ai_applied"] = False
@@ -724,6 +889,7 @@ def _studio(viewer_builder=None):
                                 prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
                                 ss["ps_prev_arr"] = np.array(prev)
                                 ss["ps_cache"] = {}
+                                ss["ps_seg_cache"] = {}
                                 ss["ps_export"] = None
                                 st.rerun()
 
@@ -736,7 +902,6 @@ def _studio(viewer_builder=None):
                             if ss.get("ps_ai_note"):
                                 st.info(ss["ps_ai_note"])
                             st.caption(
-                                "Click Streamlit's Stop button at the top-right to cancel mid-run. "
                                 "AI super-resolution reconstructs plausible textures but cannot guarantee recovery "
                                 "of details never captured in the original photo."
                             )
@@ -744,6 +909,7 @@ def _studio(viewer_builder=None):
                         for k in tool_keys:
                             _render_tool_control(k)
 
+                    if tool_id != "ai_restore":
                         b_rst, b_apply = st.columns(2)
                         b_rst.button(
                             "↺ Reset Tool",
@@ -776,7 +942,6 @@ def _studio(viewer_builder=None):
 
 
 def render(viewer_builder=None, load_image=None, enhanced_result=None):
-    """Render the Pro Studio tab."""
     ss = st.session_state
     st.markdown(HEADER_HTML, unsafe_allow_html=True)
 
@@ -789,11 +954,7 @@ def render(viewer_builder=None, load_image=None, enhanced_result=None):
     choice = st.radio("Photo source", options, horizontal=True, key="ps_source")
 
     if choice == options[0]:
-        up = st.file_uploader(
-            "Upload a photo into Pro Studio (PNG, JPG, JPEG, WEBP)",
-            type=None,
-            key="ps_upload",
-        )
+        up = st.file_uploader("Upload a photo into Pro Studio (PNG, JPG, JPEG, WEBP)", type=None, key="ps_upload")
         if up is None:
             if ss.get("ps_src_id"):
                 _clear_source()
