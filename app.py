@@ -336,6 +336,7 @@ DEFAULTS = {
     "k_strength": 60,
     "k_size": "4K Ultra HD",
     "k_face": True,
+    "k_face_light": 45,
     "k_hl": 50,
     "k_viv": 50,
     "k_clar": 60,
@@ -862,6 +863,14 @@ with st.sidebar:
         help="4K Ultra HD outputs up to 3840px on the longest side.",
     )
     st.toggle("Face care (natural skin & identity)", key="k_face")
+    st.slider(
+        "Face light & whiteness",
+        0,
+        100,
+        key="k_face_light",
+        disabled=not st.session_state.k_face,
+        help="Brightens faces and softens harsh facial contrast after enhancement.",
+    )
 
     st.markdown("**🤖 AI Ultra Restore (Real-ESRGAN)**")
     ai_info = ai_status(st.session_state.get("k_ai_model"))
@@ -945,6 +954,7 @@ def run_enhancement(original, info, eff_scale, name):
             vividness=ss.k_viv,
             clarity=ss.k_clar,
             face_glow=info["recommended"].get("face_glow", 40) if ss.k_face else 0,
+            face_light=ss.k_face_light if ss.k_face else 0,
             info=info,
             upscaler=upscaler,
         )

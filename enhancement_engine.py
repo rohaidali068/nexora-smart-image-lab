@@ -277,6 +277,61 @@ def _face_glow(img, amount, faces):
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 
+def _face_light_after(img, amount, skin=None):
+    """
+    Post-enhancement face lighting & whiteness pass (runs AFTER _finish).
+    Softens harsh contrast on faces, lifts facial brightness cleanly, and
+    balances warm cast while keeping eyes, eyebrows, and highlights natural.
+    """
+    amount = float(np.clip(amount, 0.0, 1.0))
+    if amount <= 0.01:
+        return img
+
+    H, W = img.shape[:2]
+    if skin is None:
+        skin = _skin_mask(img)
+
+    faces = _detect_faces(img)
+    if faces:
+        region = np.zeros((H, W), np.float32)
+        for (x, y, w, h) in faces:
+            cx, cy = x + w / 2.0, y + h * 0.60
+            cv2.ellipse(
+                region,
+                (int(cx), int(cy)),
+                (max(1, int(w * 0.72)), max(1, int(h * 0.95))),
+                0,
+                0,
+                360,
+                1.0,
+                -1,
+            )
+        k = max(5, int(0.14 * max(w, h)) | 1)
+        region = cv2.GaussianBlur(region, (k, k), 0)
+        mask = np.clip(0.75 * (skin * region) + 0.25 * skin, 0.0, 1.0)
+    else:
+        mask = skin * 0.85
+
+    if float(mask.max()) < 0.05:
+        return img
+
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    L = lab[:, :, 0]
+    t = np.clip(L / 255.0, 0.0, 1.0)
+
+    eye_protect = np.clip((t - 0.10) / 0.18, 0.0, 1.0)
+    hi_protect = np.clip((0.96 - t) / 0.22, 0.0, 1.0)
+
+    lift = 38.0 * amount * eye_protect * hi_protect * (1.0 - 0.35 * t)
+    shadow_fill = 16.0 * amount * eye_protect * hi_protect * ((1.0 - t) ** 1.6)
+    lab[:, :, 0] = np.clip(L + mask * (lift + shadow_fill), 0.0, 255.0)
+
+    lab[:, :, 1] = 128.0 + (lab[:, :, 1] - 128.0) * (1.0 - 0.14 * amount * mask)
+    lab[:, :, 2] = 128.0 + (lab[:, :, 2] - 128.0) * (1.0 - 0.10 * amount * mask)
+
+    return cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+
+
 # ----------------------------------------------------------------------
 # PHOTO ANALYSIS: real quality metrics + compression artifact detection
 # ----------------------------------------------------------------------
@@ -636,6 +691,7 @@ def enhance_image(
     vividness=50,
     clarity=60,
     face_glow=40,
+    face_light=45,
     info=None,
     upscaler=None,
 ):
@@ -675,6 +731,9 @@ def enhance_image(
 
     skin = _skin_mask(bgr) if (face_fix or mode == "Portrait Boost") else None
     bgr = _finish(bgr, scale, clarity, highlights, vividness, skin)
+
+    if (face_fix or mode == "Portrait Boost") and face_light > 0:
+        bgr = _face_light_after(bgr, face_light / 100.0, skin=skin)
 
     out = _cv_to_pil(bgr)
     report = {
