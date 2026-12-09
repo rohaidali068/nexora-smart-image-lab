@@ -862,6 +862,7 @@ auth.require_login(logo_img)
 # Left Sidebar: Account, Modes, AI Engines & Optional Portrait GFPGAN
 # ----------------------------------------------------------------------
 with st.sidebar:
+    st.caption("Version 2026-12-09")
     if logo_img is not None:
         st.image(logo_img, width=130)
 
