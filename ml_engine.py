@@ -568,7 +568,12 @@ def ml_upscale_detailed(
     deblur_note = None
     if deblur:
         if deblur_ready():
-            work = ai_deblur(work, strength=0.88, cancel_check=cancel_check)
+            work = ai_deblur(
+    work,
+    strength=0.88,
+    progress=progress,
+    cancel_check=cancel_check,
+)
             deblur_used = True
         else:
             deblur_note = (
@@ -584,13 +589,17 @@ def ml_upscale_detailed(
         src = cv2.resize(work, (max(1, int(w * r)), max(1, int(h * r))), interpolation=cv2.INTER_AREA)
 
     restored = _run_tiled(
-        session,
-        src,
-        info["tile"],
-        info["pad"],
-        progress=progress,
-        cancel_check=cancel_check,
-    )
+    session,
+    src,
+    info["tile"],
+    info["pad"],
+    progress=progress,
+    cancel_check=cancel_check,
+)
+
+    # Release the local session reference before optional GFPGAN loads.
+    del session
+    gc.collect()
 
     interp = cv2.INTER_AREA if restored.shape[1] >= target[0] else cv2.INTER_LANCZOS4
     ai = cv2.resize(restored, target, interpolation=interp)
