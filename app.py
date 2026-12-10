@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -19,6 +20,7 @@ import auth
 import config
 import database
 import edit_studio
+import segmentation_engine
 import theme
 from enhancement_engine import analyze_image, enhance_image
 
@@ -345,14 +347,15 @@ DEFAULTS = {
     "k_size": "2x Upscaling",
     "k_face": True,
     "k_face_light": 45,
-    "k_hl": 50,
-    "k_viv": 50,
-    "k_clar": 60,
+    "k_hl": 45,
+    "k_viv": 45,
+    "k_clar": 50,
     "k_ai": False,
     "k_ai_model": DEFAULT_MODEL,
     "k_deblur": False,
     "k_gfpgan": False,
-    "k_gfpgan_strength": 45,
+    "k_gfpgan_strength": 70,
+    "k_bg_bokeh": False,
 }
 for _k, _v in DEFAULTS.items():
     st.session_state.setdefault(_k, _v)
@@ -645,7 +648,18 @@ def result_summary_html(res):
 
 def stats_html(res):
     b, a = res["before"], res["after"]
-    engine = "Real-ESRGAN AI" if res["report"]["ai_used"] else "NEXORA Fast Engine"
+    meta = res.get("ai_meta") or {}
+    if meta:
+        parts = ["Real-ESRGAN"]
+        if meta.get("deblur_used"):
+            parts.insert(0, "NAFNet")
+        if meta.get("faces_restored", 0) > 0:
+            parts.append(f"GFPGAN ({meta['faces_restored']})")
+        engine = " + ".join(parts)
+    elif res["report"]["ai_used"]:
+        engine = "AI Engine"
+    else:
+        engine = "NEXORA Fast Engine"
     return (
         '<div class="nx-stats">'
         f'<div class="nx-stat"><small>Original</small><b>{b.width} × {b.height}</b></div>'
@@ -660,7 +674,7 @@ def empty_state_html():
         '<div class="nx-steps">'
         '<div class="nx-step"><div class="n">📤</div><b>1. Upload</b><br><small>Supports PNG, JPG, JPEG and WEBP photos.</small></div>'
         '<div class="nx-step"><div class="n">🔬</div><b>2. Smart Analysis</b><br><small>Measures sharpness, noise, compression, brightness & faces.</small></div>'
-        '<div class="nx-step"><div class="n">🚀</div><b>3. Fast or AI Restore</b><br><small>Use Fast mode for instant polish, or Ultra HD / Pro AI when needed.</small></div>'
+        '<div class="nx-step"><div class="n">🚀</div><b>3. Fast or AI Restore</b><br><small>Use Fast mode for instant polish, or Ultra HD / Pro AI + GFPGAN for blurry photos.</small></div>'
         '</div>'
     )
 
@@ -851,7 +865,6 @@ input[type=range] { flex: 1; min-width: 120px; accent-color: #38bdf8; }
 
 
 def build_viewer(before: Image.Image, after: Image.Image):
-    """Build fast synchronized Before/After viewer (1600px max preview; downloads stay full-res)."""
     aw, ah = after.size
     a = after.copy()
     a.thumbnail((1600, 1600), Image.LANCZOS)
@@ -920,6 +933,12 @@ with st.sidebar:
         disabled=is_fast_mode or (not st.session_state.k_face),
         help="Brightens faces and softens harsh facial contrast after enhancement.",
     )
+    st.toggle(
+        "Portrait background depth (bokeh)",
+        key="k_bg_bokeh",
+        disabled=is_fast_mode or (not segmentation_engine.seg_available()),
+        help="Keeps the person sharp and adds soft portrait background separation like Remini.",
+    )
 
     st.markdown("**🤖 AI Ultra Restore (Real-ESRGAN & Deblur)**")
     ai_info = ai_status(st.session_state.get("k_ai_model"))
@@ -950,9 +969,9 @@ with st.sidebar:
         "AI Deblurring (NAFNet)",
         key="k_deblur",
         disabled=(not AI_READY) or is_fast_mode,
-        help="Auto-used in Professional AI Restoration when model is installed.",
+        help="Auto-used in Professional AI Restoration when downloaded.",
     )
-    if st.session_state.k_deblur and AI_READY and not is_fast_mode and not deblur_ready():
+    if (st.session_state.k_deblur or st.session_state.k_mode == "Professional AI Restoration") and AI_READY and not is_fast_mode and not deblur_ready():
         st.warning("NAFNet model (~92 MB) is not downloaded yet.")
         if st.button("⬇️ Download NAFNet (~92 MB)", key="sb_dl_deblur", use_container_width=True):
             with st.spinner("Downloading NAFNet ONNX model..."):
@@ -968,15 +987,15 @@ with st.sidebar:
         "Optional Portrait GFPGAN",
         key="k_gfpgan",
         disabled=(not AI_READY) or is_fast_mode,
-        help="Disabled by default. Enhances facial clarity only when toggled ON.",
+        help="Disabled by default. Restores sharp eyes/hair on blurry portraits while keeping real identity.",
     )
     st.slider(
         "GFPGAN Restoration Strength",
-        15,
-        85,
+        20,
+        90,
         key="k_gfpgan_strength",
         disabled=is_fast_mode or (not st.session_state.k_gfpgan),
-        help="Controls blend strength to prevent artificial or over-smoothed faces.",
+        help="Higher values recover sharper eyes & hair on very blurry faces (recommended: 65–78).",
     )
     if st.session_state.k_gfpgan and AI_READY and not is_fast_mode and not gfpgan_ready():
         st.error("GFPGAN model (GFPGANv1.4.onnx, ~340 MB) is not downloaded yet.")
@@ -1025,11 +1044,19 @@ def run_enhancement(original, info, eff_scale, name):
 
     subtitle = (
         f"Running {mode} with AI restoration..."
-        if use_ai
+        if (use_ai or use_gfp)
         else f"Applying {mode} (fast optimization)..."
     )
     loading_slot.markdown(loading_html(subtitle), unsafe_allow_html=True)
     pbar = progress_slot.progress(0.05, text="Preparing image...")
+
+    ai_meta_box = {}
+    warnings_list = []
+
+    if (ss.k_deblur or is_pro_ai) and (not is_fast) and (not deblur_ready()):
+        warnings_list.append("NAFNet deblur model (~92 MB) is not downloaded yet; click 'Download NAFNet' in the sidebar for stronger blur removal.")
+    if ss.k_gfpgan and (not is_fast) and (not gfpgan_ready()):
+        warnings_list.append("GFPGAN model (~340 MB) is not downloaded yet; click 'Download GFPGAN' in the sidebar for Remini-style blurry face clarity.")
 
     try:
         upscaler = None
@@ -1042,21 +1069,36 @@ def run_enhancement(original, info, eff_scale, name):
                 label = "Running NAFNet + Real-ESRGAN AI" if use_deblur else "Running Real-ESRGAN AI"
                 pbar.progress(pct, text=f"{label} (step {done}/{total})...")
 
-            upscaler = lambda bgr, sc: ml_upscale_detailed(
-                bgr,
-                sc,
-                model_name=model,
-                face_restore=use_gfp,
-                face_strength=gfp_str,
-                deblur=use_deblur,
-                progress=_on_ai_progress,
-            )[0]
+            def _run_ml(bgr, sc):
+                out_bgr, meta = ml_upscale_detailed(
+                    bgr,
+                    sc,
+                    model_name=model,
+                    face_restore=use_gfp,
+                    face_strength=gfp_str,
+                    deblur=use_deblur,
+                    progress=_on_ai_progress,
+                )
+                ai_meta_box["meta"] = meta
+                return out_bgr
+
+            upscaler = _run_ml
         elif use_gfp:
             gfp_str = float(ss.k_gfpgan_strength) / 100.0
             from ml_engine import _restore_faces_gfpgan
-            upscaler = lambda bgr, sc: _restore_faces_gfpgan(bgr, blend_strength=gfp_str)[0]
 
-        if not use_ai:
+            def _run_gfp_only(bgr, sc):
+                out_bgr, n_faces = _restore_faces_gfpgan(bgr, blend_strength=gfp_str)
+                ai_meta_box["meta"] = {
+                    "model_file": "GFPGANv1.4.onnx",
+                    "deblur_used": False,
+                    "faces_restored": n_faces,
+                }
+                return out_bgr
+
+            upscaler = _run_gfp_only
+
+        if not use_ai and not use_gfp:
             pbar.progress(0.35, text=f"Applying {mode} (fast OpenCV engine)...")
 
         t0 = time.time()
@@ -1075,7 +1117,24 @@ def run_enhancement(original, info, eff_scale, name):
             upscaler=upscaler,
         )
 
-        pbar.progress(0.92, text="Computing quality metrics & saving...")
+        # Optional Portrait Background Depth Bokeh (like Reference Image 1)
+        if (not is_fast) and ss.k_bg_bokeh and segmentation_engine.seg_available():
+            try:
+                pbar.progress(0.90, text="Applying soft portrait background depth...")
+                enh_arr = np.array(enhanced)
+                mask = segmentation_engine.predict_subject_mask(enh_arr, edge_feather=3)
+                bokeh_arr = segmentation_engine.apply_background_blur(enh_arr, mask, blur_intensity=14)
+                enhanced = Image.fromarray(bokeh_arr)
+            except Exception as seg_exc:
+                warnings_list.append(f"Background depth skipped: {seg_exc}")
+
+        meta = ai_meta_box.get("meta")
+        if meta and use_gfp and meta.get("faces_restored", 0) == 0:
+            warnings_list.append("GFPGAN ran, but no clear frontal face was detected in this framing.")
+        if report.get("ai_error"):
+            warnings_list.append(report["ai_error"])
+
+        pbar.progress(0.94, text="Computing quality metrics & saving...")
         after_info = analyze_image(enhanced)
         save_result(name, original, enhanced, mode, eff_scale)
         viewer_html, viewer_h = build_viewer(original, enhanced)
@@ -1087,6 +1146,8 @@ def run_enhancement(original, info, eff_scale, name):
             "before": original,
             "after": enhanced,
             "report": report,
+            "ai_meta": meta,
+            "warnings": warnings_list,
             "secs": time.time() - t0,
             "name": name,
             "info": info,
@@ -1148,6 +1209,8 @@ with tab_enhance:
                     st.image(original, caption=f"Original Photo • {w} × {h}px", use_container_width=True)
                 with c2:
                     st.markdown(analysis_card_html(info), unsafe_allow_html=True)
+                    if info.get("blurry") and info.get("portrait") and not st.session_state.k_gfpgan:
+                        st.info("💡 Tip: Blurry portrait detected—for Remini-style face clarity, enable **Optional Portrait GFPGAN** in the left sidebar.")
                     st.caption(f"Target output: **{out_w} × {out_h}px** • Mode: **{st.session_state.k_mode}**")
                     b1, b2 = st.columns(2)
                     with b1:
@@ -1158,8 +1221,6 @@ with tab_enhance:
                 if go:
                     ok, err = run_enhancement(original, info, eff_scale, uploaded.name)
                     if ok:
-                        rep = st.session_state.result["report"]
-                        st.session_state.ai_note = rep["ai_error"] if rep["ai_error"] else None
                         st.rerun()
                     else:
                         st.error(f"Enhancement failed: {err}")
@@ -1174,10 +1235,8 @@ with tab_enhance:
                     '</div></div></div>',
                     unsafe_allow_html=True,
                 )
-                if st.session_state.get("ai_note"):
-                    st.warning(f"AI note: {st.session_state.ai_note}")
-                if st.session_state.k_gfpgan and not gfpgan_ready() and st.session_state.k_mode != "Fast Enhancement":
-                    st.info("Optional Portrait GFPGAN is enabled, but GFPGANv1.4.onnx is not downloaded yet.")
+                for w_msg in res.get("warnings") or []:
+                    st.warning(w_msg)
 
                 components.html(res["viewer_html"], height=res["viewer_h"])
                 st.markdown(stats_html(res), unsafe_allow_html=True)
@@ -1264,7 +1323,7 @@ with tab_about:
               <ol style="color:#cfdcf7;line-height:1.75;padding-left:1.25rem;margin:0">
                 <li>Create an account or log in (with Remember Me support).</li>
                 <li>Upload an image.</li>
-                <li>Choose Fast/HD mode or Ultra HD / Pro Studio.</li>
+                <li>Choose Fast/HD mode or Ultra HD / Pro AI Restoration.</li>
                 <li>Adjust manual tools, Background Blur, Background Remover, or AI Ultra Restore.</li>
                 <li>Preview the result.</li>
                 <li>Compare original and enhanced images up to 400%.</li>

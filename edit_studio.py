@@ -1,7 +1,8 @@
 """
 NEXORA Smart Image Lab - edit_studio.py
 NEXORA PRO STUDIO: non-destructive manual editing + Real-ESRGAN/NAFNet AI Ultra Restore
-+ separate Background Blur and Background Remover & Changer tools (U2-Net ONNX).
++ separate Background Blur and Background Remover & Changer tools (U2-Net ONNX),
+with direct instant full-resolution Download (no 'Prepare Full Export' step).
 """
 import io
 import json
@@ -49,12 +50,10 @@ PARAMS = [
     ("crop_bottom", "Crop Bottom (%)", 0, 45, 0, 1, "Trim percentage from the bottom edge."),
     ("crop_left", "Crop Left (%)", 0, 45, 0, 1, "Trim percentage from the left edge."),
     ("crop_right", "Crop Right (%)", 0, 45, 0, 1, "Trim percentage from the right edge."),
-    # Separate Tool: Background Blur
     ("bg_blur_on", "Enable AI Background Blur", False, True, False, True, "Keep subject sharp and blur only background."),
     ("bg_blur_amount", "Blur Intensity", 0, 50, 20, 1, "Portrait bokeh depth blur strength."),
     ("bg_blur_feather", "Edge Feather", 0, 10, 3, 1, "Softens boundary around hair and clothing."),
     ("bg_blur_warmth", "Background Warmth", -20, 20, 0, 1, "Subtle cool/warm tone on blurred background."),
-    # Separate Tool: Background Remover & Changer
     ("bg_rem_on", "Enable Background Remover / Changer", False, True, False, True, "Remove or replace background using U2-Net AI."),
     ("bg_rem_feather", "Subject Edge Feather", 0, 10, 3, 1, "Smooths cutout border around hair & shoulders."),
     ("bg_rem_scale", "Subject Size (%)", 40, 160, 100, 2, "Resize subject on the new background."),
@@ -126,7 +125,7 @@ def _dehaze(x, amount):
     return np.clip((x - atmos) / t[:, :, None] + atmos, 0.0, 1.0)
 
 
-def apply_adjustments(rgb, params, cache=None):
+def apply_adjustments(rgb, params, cache=None, cache_tag="prev"):
     """Apply geometric + tonal adjustments non-destructively starting from `rgb`."""
     p = dict(DEFAULTS)
     p.update(params or {})
@@ -155,17 +154,21 @@ def apply_adjustments(rgb, params, cache=None):
     h, w = out.shape[:2]
 
     if p["noise"] > 0:
-        key = ("dn", id(rgb), out.shape, rot, bool(p["flip_h"]), bool(p["flip_v"]),
-               p["crop_top"], p["crop_bottom"], p["crop_left"], p["crop_right"], int(p["noise"]))
+        key = (
+            "dn", cache_tag, out.shape, rot, bool(p["flip_h"]), bool(p["flip_v"]),
+            p["crop_top"], p["crop_bottom"], p["crop_left"], p["crop_right"], int(p["noise"]),
+        )
         if cache is not None and key in cache:
             out = cache[key]
         else:
             strength = 2.0 + 10.0 * p["noise"] / 100.0
-            big = h * w > 2_500_000
+            big = h * w > 750_000
             out = cv2.fastNlMeansDenoisingColored(
-                np.ascontiguousarray(out), None, strength, strength, 5 if big else 7, 11 if big else 21
+                np.ascontiguousarray(out), None, strength, strength, 5 if big else 7, 11 if big else 17
             )
             if cache is not None:
+                if len(cache) > 2:
+                    cache.clear()
                 cache[key] = out
 
     tone_keys = (
@@ -285,7 +288,8 @@ def _get_cached_mask(rgb_geom: np.ndarray, params: dict, feather: int, tag: str 
 
 def apply_studio_pipeline(rgb_base: np.ndarray, params: dict, tag: str = "prev"):
     ss = st.session_state
-    arr = apply_adjustments(rgb_base, params, ss.get("ps_cache") if tag == "prev" else None)
+    cache = ss.setdefault("ps_cache", {})
+    arr = apply_adjustments(rgb_base, params, cache=cache, cache_tag=tag)
 
     if params.get("bg_blur_on") or params.get("bg_rem_on"):
         try:
@@ -368,9 +372,9 @@ def encode(arr, fmt, quality=95):
     im = Image.fromarray(arr, mode="RGBA" if has_alpha else "RGB")
     buf = io.BytesIO()
     if fmt == "PNG":
-        im.save(buf, "PNG", compress_level=3)
+        im.save(buf, "PNG", compress_level=1)
     elif fmt == "JPEG":
-        im.convert("RGB").save(buf, "JPEG", quality=int(quality), subsampling=0, optimize=True)
+        im.convert("RGB").save(buf, "JPEG", quality=int(quality), subsampling=0)
     elif fmt == "WEBP":
         im.convert("RGB").save(buf, "WEBP", quality=int(quality), method=4)
     else:
@@ -649,7 +653,7 @@ def _studio(viewer_builder=None):
     left, right = st.columns([1.35, 1.0], gap="large")
 
     # ==================================================================
-    # LEFT COLUMN – IMAGE PREVIEW, COMPARE, ZOOM, FULLSCREEN & DOWNLOAD
+    # LEFT COLUMN – IMAGE PREVIEW, COMPARE, ZOOM, FULLSCREEN & DIRECT DOWNLOAD
     # ==================================================================
     with left:
         st.caption(
@@ -670,7 +674,7 @@ def _studio(viewer_builder=None):
         if view_mode == "Live Preview":
             st.image(
                 edited_prev,
-                caption="Live Preview (non-destructive; export renders at full resolution)",
+                caption="Live Preview (download buttons below export at full resolution)",
                 use_container_width=True,
             )
         elif view_mode == "Side-by-Side":
@@ -688,22 +692,10 @@ def _studio(viewer_builder=None):
                     html, height = viewer_builder(orig_cmp, full_pil)
                 components.html(html, height=height)
 
-        with st.expander("📊 Real Image Measurements (Original → Edited)"):
-            m0 = ss.get("ps_m0")
-            if m0:
-                m1 = measure(edited_prev)
-                df = pd.DataFrame(
-                    {
-                        "Metric": list(m0.keys()),
-                        "Original": [round(m0[k], 2) for k in m0],
-                        "Edited": [round(m1[k], 2) for k in m0],
-                    }
-                )
-                st.dataframe(df, use_container_width=True, hide_index=True)
-
+        # Direct Full-Resolution Download (NO 'Prepare Full Export' button required)
         st.markdown("#### 💾 Download Edited Image")
         transparent_active = bool(params.get("bg_rem_on")) and ss.get("ps_bg_choice") == "Transparent (PNG)"
-        e1, e2, e3 = st.columns([1, 1, 1.2])
+        e1, e2 = st.columns([1, 1])
         fmt = e1.selectbox(
             "Format",
             ["PNG"] if transparent_active else list(FORMATS.keys()),
@@ -718,36 +710,73 @@ def _studio(viewer_builder=None):
             ],
             sort_keys=True,
         )
-        if e3.button("Prepare Full Export", key="ps_prep", type="primary", use_container_width=True):
-            with st.spinner("Rendering full-resolution output..."):
-                try:
-                    full_arr = apply_studio_pipeline(np.array(base_full), params, tag="full")
-                    out_fmt = "PNG" if (full_arr.ndim == 3 and full_arr.shape[2] == 4) else fmt
-                    ext, mime = FORMATS[out_fmt]
-                    ss["ps_export"] = {
-                        "sig": sig,
-                        "data": encode(full_arr, out_fmt, quality),
-                        "mime": mime,
-                        "name": f"{Path(ss.get('ps_name') or 'photo').stem}_pro_studio.{ext}",
-                        "size": (full_arr.shape[1], full_arr.shape[0]),
-                    }
-                except Exception as exc:
-                    ss["ps_export"] = None
-                    st.error(f"Export failed: {exc}")
 
         exp = ss.get("ps_export")
-        if exp and exp["sig"] == sig:
-            st.download_button(
-                f"⬇️ Download {exp['name']} ({exp['size'][0]} × {exp['size'][1]})",
-                data=exp["data"],
-                file_name=exp["name"],
-                mime=exp["mime"],
-                type="primary",
-                use_container_width=True,
-                key="ps_dl",
-            )
-        elif exp:
-            st.caption("Adjustments changed since last export. Click **Prepare Full Export** to update the download file.")
+        if not exp or exp.get("sig") != sig:
+            try:
+                full_arr = apply_studio_pipeline(np.array(base_full), params, tag="full")
+                out_fmt = "PNG" if (full_arr.ndim == 3 and full_arr.shape[2] == 4) else fmt
+                ext, mime = FORMATS[out_fmt]
+                stem = Path(ss.get("ps_name") or "photo").stem
+                exp = {
+                    "sig": sig,
+                    "fmt": out_fmt,
+                    "data": encode(full_arr, out_fmt, quality),
+                    "mime": mime,
+                    "name": f"{stem}_pro_studio.{ext}",
+                    "size": (full_arr.shape[1], full_arr.shape[0]),
+                    "jpg_data": None if (full_arr.ndim == 3 and full_arr.shape[2] == 4 or out_fmt == "JPEG") else encode(full_arr, "JPEG", 94),
+                    "jpg_name": f"{stem}_pro_studio.jpg",
+                }
+                ss["ps_export"] = exp
+                del full_arr
+            except Exception as exc:
+                exp = None
+                st.error(f"Could not prepare download: {exc}")
+
+        if exp:
+            if exp.get("jpg_data") is not None:
+                d1, d2 = st.columns(2)
+                d1.download_button(
+                    f"⬇️ Download {exp['fmt']} ({exp['size'][0]}×{exp['size'][1]})",
+                    data=exp["data"],
+                    file_name=exp["name"],
+                    mime=exp["mime"],
+                    type="primary",
+                    use_container_width=True,
+                    key="ps_dl_main",
+                )
+                d2.download_button(
+                    f"⬇️ Download JPEG ({exp['size'][0]}×{exp['size'][1]})",
+                    data=exp["jpg_data"],
+                    file_name=exp["jpg_name"],
+                    mime="image/jpeg",
+                    use_container_width=True,
+                    key="ps_dl_jpg",
+                )
+            else:
+                st.download_button(
+                    f"⬇️ Download {exp['fmt']} ({exp['size'][0]} × {exp['size'][1]})",
+                    data=exp["data"],
+                    file_name=exp["name"],
+                    mime=exp["mime"],
+                    type="primary",
+                    use_container_width=True,
+                    key="ps_dl_main",
+                )
+
+        with st.expander("📊 Real Image Measurements (Original → Edited)"):
+            m0 = ss.get("ps_m0")
+            if m0:
+                m1 = measure(edited_prev)
+                df = pd.DataFrame(
+                    {
+                        "Metric": list(m0.keys()),
+                        "Original": [round(m0[k], 2) for k in m0],
+                        "Edited": [round(m1[k], 2) for k in m0],
+                    }
+                )
+                st.dataframe(df, use_container_width=True, hide_index=True)
 
     # ==================================================================
     # RIGHT COLUMN – TOOLS PANEL (Single-active-tool accordion)
@@ -851,9 +880,9 @@ def _studio(viewer_builder=None):
                             )
                             gfp_strength = st.slider(
                                 "GFPGAN Restoration Strength",
-                                15,
-                                85,
-                                45,
+                                20,
+                                90,
+                                70,
                                 key="ps_ai_gfp_str",
                                 disabled=not use_gfp,
                             )

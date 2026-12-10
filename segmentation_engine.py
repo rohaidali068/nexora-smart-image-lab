@@ -3,8 +3,8 @@ NEXORA Smart Image Lab - segmentation_engine.py
 AI Foreground/Background Segmentation using U2-Net Portable (u2netp.onnx, ~4.6 MB)
 via ONNX Runtime (CPU-optimized) + halo-free OpenCV edge refinement.
 
-Powers two separate Pro Studio tools:
-  1. Background Blur (subject stays sharp, matte-aware bokeh blur on background)
+Powers two separate Pro Studio tools + Portrait background depth:
+  1. Background Blur (subject stays sharp, fast 0.5x matte-aware bokeh on background)
   2. Background Remover & Changer (transparent PNG, solid colors, presets, custom BG, scale/position)
 """
 from collections import OrderedDict
@@ -216,8 +216,8 @@ def apply_background_blur(
     depth_warmth: int = 0,
 ) -> np.ndarray:
     """
-    Keep the main subject crisp and blur ONLY the background with matte-aware
-    normalization so subject colors do not bleed as halos into the bokeh.
+    Keep the main subject crisp and blur ONLY the background using fast 0.5x
+    matte-aware Gaussian bokeh so 2x/4K portraits process in under 1 second.
     """
     blur_intensity = int(np.clip(blur_intensity, 0, 50))
     if blur_intensity <= 0:
@@ -229,24 +229,26 @@ def apply_background_blur(
         m = cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR)
     m = np.clip(m, 0.0, 1.0)
 
-    fg_alpha = m[:, :, None]
-    bg_alpha = 1.0 - fg_alpha
+    sw, sh = max(32, w // 2), max(32, h // 2)
+    rgb_small = cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
+    m_small = cv2.resize(m, (sw, sh), interpolation=cv2.INTER_AREA)
+    bg_alpha_s = (1.0 - m_small)[:, :, None]
 
-    sigma = max(1.0, (blur_intensity / 25.0) * (max(h, w) / 48.0))
-    rgb_f = rgb.astype(np.float32)
-
-    bg_num = cv2.GaussianBlur(rgb_f * bg_alpha, (0, 0), sigmaX=sigma, sigmaY=sigma)
-    bg_den = np.maximum(cv2.GaussianBlur(bg_alpha, (0, 0), sigmaX=sigma, sigmaY=sigma), 1e-4)
+    sigma = max(1.0, (blur_intensity / 25.0) * (max(sw, sh) / 48.0))
+    bg_num = cv2.GaussianBlur(rgb_small * bg_alpha_s, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    bg_den = np.maximum(cv2.GaussianBlur(bg_alpha_s, (0, 0), sigmaX=sigma, sigmaY=sigma), 1e-4)
     if bg_den.ndim == 2:
         bg_den = bg_den[:, :, None]
-    bg_blurred = bg_num / bg_den
+    bg_small = bg_num / bg_den
 
     if depth_warmth != 0:
         t = float(np.clip(depth_warmth, -30, 30)) / 100.0
-        bg_blurred[:, :, 0] = np.clip(bg_blurred[:, :, 0] * (1.0 + t), 0, 255)
-        bg_blurred[:, :, 2] = np.clip(bg_blurred[:, :, 2] * (1.0 - t), 0, 255)
+        bg_small[:, :, 0] = np.clip(bg_small[:, :, 0] * (1.0 + t), 0, 255)
+        bg_small[:, :, 2] = np.clip(bg_small[:, :, 2] * (1.0 - t), 0, 255)
 
-    out = rgb_f * fg_alpha + bg_blurred * bg_alpha
+    bg_blurred = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR)
+    fg_alpha = m[:, :, None]
+    out = rgb.astype(np.float32) * fg_alpha + bg_blurred * (1.0 - fg_alpha)
     return np.clip(out, 0, 255).astype(np.uint8)
 
 

@@ -1,12 +1,13 @@
 """
 NEXORA Smart Image Lab - ml_engine.py
-CPU/GPU ONNX Runtime AI engines optimized for Intel Core i5-7300U (8 GB RAM) & Cloud:
-  1. Super-Resolution: Real-ESRGAN (realesr-general-x4v3.onnx ~5 MB, RealESRGAN_x4plus.onnx ~70 MB)
-  2. AI Deblurring:    NAFNet REDS-64 (deblurring_nafnet_2025may.onnx ~91.7 MB, OpenCV Zoo)
-  3. Face Restoration: Optional GFPGAN (GFPGANv1.4.onnx ~340 MB) with adjustable strength
+Optimized for Intel Core i5-7300U (2 physical cores, 8 GB RAM) & Cloud:
+- Fast Real-ESRGAN (max_side=640, tile=320 -> ~2 tiles on portraits)
+- Physical-core threading (2 threads) & low-RAM arena policy on heavy (>50 MB) models
+- Fixed 512x512 NAFNet deblurring & FFHQ-aligned GFPGAN face restoration
 """
 from collections import OrderedDict
 import gc
+import math
 import os
 import threading
 import time
@@ -24,7 +25,6 @@ import config
 
 HF = "https://huggingface.co/"
 
-# 1. Super-Resolution Models (Real-ESRGAN ONNX)
 MODELS = {
     "Fast (recommended for laptops)": {
         "file": "realesr-general-x4v3.onnx",
@@ -33,8 +33,8 @@ MODELS = {
         ],
         "min_mb": 1.0,
         "size_mb": 5,
-        "max_side": 768,
-        "tile": 256,
+        "max_side": 640,
+        "tile": 320,
         "pad": 12,
         "heavy": False,
     },
@@ -47,14 +47,13 @@ MODELS = {
         "min_mb": 50.0,
         "size_mb": 70,
         "max_side": 512,
-        "tile": 192,
+        "tile": 256,
         "pad": 12,
         "heavy": True,
     },
 }
 DEFAULT_MODEL = "Fast (recommended for laptops)"
 
-# 2. Genuine AI Deblurring Model (NAFNet INT8 ONNX from OpenCV Model Zoo)
 DEBLUR_MODEL = {
     "file": "deblurring_nafnet_2025may.onnx",
     "urls": [
@@ -62,13 +61,13 @@ DEBLUR_MODEL = {
     ],
     "min_mb": 60.0,
     "size_mb": 92,
-    "max_side": 640,
-    "tile": 256,
-    "pad": 16,
+    "max_side": 512,
+    "tile": 512,
+    "pad": 0,
+    "fixed_size": 512,
     "heavy": True,
 }
 
-# 3. Optional Selective Face Restoration Model (GFPGAN v1.4 ONNX)
 GFPGAN_MODEL = {
     "file": "GFPGANv1.4.onnx",
     "urls": [
@@ -81,8 +80,8 @@ GFPGAN_MODEL = {
 }
 
 SCALE = 4
-AI_BLEND = 0.80
-FACE_BLEND = 0.45
+AI_BLEND = 0.90
+FACE_BLEND = 0.72
 INSTALL_HINT = "ONNX Runtime is not installed. Run: python -m pip install onnxruntime"
 
 _lock = threading.RLock()
@@ -254,13 +253,22 @@ def download_gfpgan_model(progress=None):
     )
 
 
-def _build_ort_session(model_path_str: str):
+def _build_ort_session(model_path_str: str, heavy: bool = False):
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+    # Physical cores only (2 on i5-7300U) avoids Hyper-Threading slowdown
+    logical = os.cpu_count() or 2
+    phys = max(1, min(4, logical // 2 if logical >= 4 else logical))
+    opts.intra_op_num_threads = phys
     opts.inter_op_num_threads = 1
-    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    opts.enable_mem_pattern = True
-    opts.enable_cpu_mem_arena = True
+    if heavy:
+        # Fast load & low RAM footprint on 8 GB laptops (no 20s graph-opt or arena hoarding)
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        opts.enable_mem_pattern = False
+        opts.enable_cpu_mem_arena = False
+    else:
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        opts.enable_mem_pattern = True
+        opts.enable_cpu_mem_arena = True
     return ort.InferenceSession(model_path_str, sess_options=opts, providers=_available_providers())
 
 
@@ -268,7 +276,7 @@ def _get_cached_session(model_path_str: str, heavy: bool):
     with _lock:
         if not heavy:
             if model_path_str not in _light_sessions:
-                _light_sessions[model_path_str] = _build_ort_session(model_path_str)
+                _light_sessions[model_path_str] = _build_ort_session(model_path_str, heavy=False)
             return _light_sessions[model_path_str]
 
         if model_path_str in _heavy_sessions:
@@ -280,7 +288,7 @@ def _get_cached_session(model_path_str: str, heavy: bool):
             del old_sess
             gc.collect()
 
-        sess = _build_ort_session(model_path_str)
+        sess = _build_ort_session(model_path_str, heavy=True)
         _heavy_sessions[model_path_str] = sess
         return sess
 
@@ -320,7 +328,7 @@ def _get_gfpgan_session():
     return _get_cached_session(str(path), heavy=True)
 
 
-def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
+def ai_deblur(bgr, strength=0.92, progress=None, cancel_check=None):
     if not isinstance(bgr, np.ndarray) or bgr.ndim != 3 or bgr.shape[2] != 3 or bgr.size == 0:
         raise ValueError("Expected a valid BGR image.")
 
@@ -336,46 +344,23 @@ def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
         src = cv2.resize(bgr, (max(1, int(w * r)), max(1, int(h * r))), interpolation=cv2.INTER_AREA)
 
     sh, sw = src.shape[:2]
-    tile = DEBLUR_MODEL["tile"]
-    pad = DEBLUR_MODEL["pad"]
-    out = np.zeros_like(src, dtype=np.uint8)
+    fixed = DEBLUR_MODEL["fixed_size"]
+    pad_h = max(0, fixed - sh)
+    pad_w = max(0, fixed - sw)
+    piece_p = cv2.copyMakeBorder(src, 0, pad_h, 0, pad_w, cv2.BORDER_REPLICATE) if (pad_h or pad_w) else src[:fixed, :fixed]
 
-    ys = list(range(0, sh, tile))
-    xs = list(range(0, sw, tile))
-    total = max(1, len(ys) * len(xs))
-    done = 0
+    if cancel_check is not None and cancel_check():
+        raise InterruptedError("AI deblurring cancelled by user.")
 
-    for y in ys:
-        for x in xs:
-            if cancel_check is not None and cancel_check():
-                raise InterruptedError("AI deblurring cancelled by user.")
+    rgb = cv2.cvtColor(piece_p, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    tensor = np.transpose(rgb, (2, 0, 1))[None, ...]
+    pred = session.run([out_name], {inp_name: tensor})[0]
+    pred = np.nan_to_num(pred[0].transpose(1, 2, 0), nan=0.0, posinf=1.0, neginf=0.0)
+    pred_u8 = (np.clip(pred[:sh, :sw], 0.0, 1.0) * 255.0).round().astype(np.uint8)
+    out = cv2.cvtColor(pred_u8, cv2.COLOR_RGB2BGR)
 
-            y0, x0 = max(0, y - pad), max(0, x - pad)
-            y1, x1 = min(sh, y + tile + pad), min(sw, x + tile + pad)
-            piece = src[y0:y1, x0:x1]
-            ph, pw = piece.shape[:2]
-
-            pad_h = (32 - (ph % 32)) % 32
-            pad_w = (32 - (pw % 32)) % 32
-            if pad_h or pad_w:
-                piece_p = cv2.copyMakeBorder(piece, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
-            else:
-                piece_p = piece
-
-            rgb = cv2.cvtColor(piece_p, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-            tensor = np.transpose(rgb, (2, 0, 1))[None, ...]
-            pred = session.run([out_name], {inp_name: tensor})[0]
-            pred = np.nan_to_num(pred[0].transpose(1, 2, 0), nan=0.0, posinf=1.0, neginf=0.0)
-            pred_u8 = (np.clip(pred[:ph, :pw], 0.0, 1.0) * 255.0).round().astype(np.uint8)
-            pred_bgr = cv2.cvtColor(pred_u8, cv2.COLOR_RGB2BGR)
-
-            cy, cx = y - y0, x - x0
-            th, tw = min(tile, sh - y), min(tile, sw - x)
-            out[y:y + th, x:x + tw] = pred_bgr[cy:cy + th, cx:cx + tw]
-
-            done += 1
-            if progress is not None:
-                progress(done / total, done, total)
+    if progress is not None:
+        progress(1.0, 1, 1)
 
     del session
     if out.shape[:2] != (h, w):
@@ -429,44 +414,117 @@ def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
     return out
 
 
+def _nms_boxes(boxes):
+    if not boxes:
+        return []
+    boxes = sorted(boxes, key=lambda b: b[2] * b[3], reverse=True)
+    kept = []
+    for (x, y, w, h) in boxes:
+        cx, cy = x + w * 0.5, y + h * 0.5
+        dup = False
+        for (kx, ky, kw, kh) in kept:
+            if abs(cx - (kx + kw * 0.5)) < max(w, kw) * 0.5 and abs(cy - (ky + kh * 0.5)) < max(h, kh) * 0.5:
+                dup = True
+                break
+        if not dup:
+            kept.append((x, y, w, h))
+    return kept
+
+
+def _detect_faces_for_gfpgan(bgr):
+    H, W = bgr.shape[:2]
+    r = 720.0 / max(H, W)
+    small = cv2.resize(bgr, None, fx=r, fy=r, interpolation=cv2.INTER_AREA) if r < 1 else bgr
+    r = min(r, 1.0)
+    gray_raw = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray_raw, (0, 0), 1.5)
+    gray_sharp = cv2.addWeighted(gray_raw, 1.8, blur, -0.8, 0)
+    candidates = [cv2.equalizeHist(gray_raw), cv2.equalizeHist(gray_sharp)]
+
+    min_sz = (max(28, int(min(small.shape[:2]) * 0.045)),) * 2
+    cascades = (
+        "haarcascade_frontalface_default.xml",
+        "haarcascade_frontalface_alt2.xml",
+        "haarcascade_frontalface_alt.xml",
+    )
+
+    found = []
+    for g in candidates:
+        for xml in cascades:
+            c = cv2.CascadeClassifier(cv2.data.haarcascades + xml)
+            if c.empty():
+                continue
+            dets = c.detectMultiScale(g, scaleFactor=1.06, minNeighbors=3, minSize=min_sz)
+            if len(dets) > 0:
+                for (fx, fy, fw, fh) in dets:
+                    found.append((int(fx / r), int(fy / r), int(fw / r), int(fh / r)))
+                break
+        if found:
+            break
+
+    return _nms_boxes(found)
+
+
+def _estimate_eye_angle(roi_bgr):
+    eye_c = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_eye.xml")
+    if eye_c.empty():
+        return 0.0
+    rh, rw = roi_bgr.shape[:2]
+    top_gray = cv2.equalizeHist(cv2.cvtColor(roi_bgr[: int(rh * 0.65), :], cv2.COLOR_BGR2GRAY))
+    eyes = eye_c.detectMultiScale(top_gray, scaleFactor=1.1, minNeighbors=3, minSize=(max(12, rw // 16), max(12, rh // 16)))
+    if len(eyes) < 2:
+        return 0.0
+    eyes = sorted(eyes, key=lambda e: e[2] * e[3], reverse=True)[:2]
+    eyes = sorted(eyes, key=lambda e: e[0])
+    (x1, y1, w1, h1), (x2, y2, w2, h2) = eyes
+    cx1, cy1 = x1 + w1 / 2.0, y1 + h1 / 2.0
+    cx2, cy2 = x2 + w2 / 2.0, y2 + h2 / 2.0
+    dx = cx2 - cx1
+    if dx < rw * 0.12:
+        return 0.0
+    angle = math.degrees(math.atan2(cy2 - cy1, dx))
+    return angle if abs(angle) <= 22.0 else 0.0
+
+
 def _restore_faces_gfpgan(bgr, blend_strength=FACE_BLEND):
-    cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-    cascade = cv2.CascadeClassifier(cascade_path)
-    if cascade.empty():
+    faces = _detect_faces_for_gfpgan(bgr)
+    if not faces:
         return bgr, 0
 
     H, W = bgr.shape[:2]
-    r = 900.0 / max(H, W)
-    small = cv2.resize(bgr, None, fx=r, fy=r, interpolation=cv2.INTER_AREA) if r < 1 else bgr
-    r = min(r, 1.0)
-    gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
-    faces = cascade.detectMultiScale(
-        gray,
-        scaleFactor=1.1,
-        minNeighbors=5,
-        minSize=(max(40, int(small.shape[1] * 0.05)),) * 2,
-    )
-    if len(faces) == 0:
-        return bgr, 0
-
     session = _get_gfpgan_session()
     inp_name = session.get_inputs()[0].name
     out_name = session.get_outputs()[0].name
 
-    blend_cap = float(np.clip(blend_strength, 0.10, 0.68))
+    blend_cap = float(np.clip(blend_strength, 0.20, 0.90))
     out_img = bgr.copy()
     restored_count = 0
 
-    for (fx, fy, fw, fh) in faces:
-        x, y, w, h = int(fx / r), int(fy / r), int(fw / r), int(fh / r)
-        pad = int(0.35 * max(w, h))
-        x0, y0 = max(0, x - pad), max(0, y - pad)
-        x1, y1 = min(W, x + w + pad), min(H, y + h + pad)
-        roi = out_img[y0:y1, x0:x1]
-        if roi.size == 0 or roi.shape[0] < 32 or roi.shape[1] < 32:
-            continue
+    for (x, y, w, h) in faces:
+        cx = x + w * 0.5
+        cy = y + h * 0.44
+        half = int(round(max(w, h) * 0.88))
+        x0, y0 = int(round(cx - half)), int(round(cy - half))
+        x1, y1 = int(round(cx + half)), int(round(cy + half))
 
-        roi_512 = cv2.resize(cv2.cvtColor(roi, cv2.COLOR_BGR2RGB), (512, 512), interpolation=cv2.INTER_CUBIC)
+        pl, pt = max(0, -x0), max(0, -y0)
+        pr, pb = max(0, x1 - W), max(0, y1 - H)
+        cx0, cy0 = max(0, x0), max(0, y0)
+        cx1, cy1 = min(W, x1), min(H, y1)
+        roi = out_img[cy0:cy1, cx0:cx1]
+        if roi.size == 0 or roi.shape[0] < 24 or roi.shape[1] < 24:
+            continue
+        roi_sq = cv2.copyMakeBorder(roi, pt, pb, pl, pr, cv2.BORDER_REPLICATE) if (pl or pt or pr or pb) else roi
+
+        sh, sw = roi_sq.shape[:2]
+        angle = _estimate_eye_angle(roi_sq)
+        if abs(angle) > 1.2:
+            M = cv2.getRotationMatrix2D((sw / 2.0, sh / 2.0), angle, 1.0)
+            roi_aligned = cv2.warpAffine(roi_sq, M, (sw, sh), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        else:
+            roi_aligned = roi_sq
+
+        roi_512 = cv2.resize(cv2.cvtColor(roi_aligned, cv2.COLOR_BGR2RGB), (512, 512), interpolation=cv2.INTER_CUBIC)
         tensor = (roi_512.astype(np.float32) / 255.0 - 0.5) / 0.5
         tensor = np.transpose(tensor, (2, 0, 1))[None, ...]
 
@@ -474,13 +532,27 @@ def _restore_faces_gfpgan(bgr, blend_strength=FACE_BLEND):
         pred = np.transpose(pred[0], (1, 2, 0))
         pred = np.clip((pred + 1.0) * 0.5, 0.0, 1.0)
         pred_bgr = cv2.cvtColor((pred * 255.0).round().astype(np.uint8), cv2.COLOR_RGB2BGR)
-        pred_roi = cv2.resize(pred_bgr, (roi.shape[1], roi.shape[0]), interpolation=cv2.INTER_LANCZOS4)
+        pred_sq = cv2.resize(pred_bgr, (sw, sh), interpolation=cv2.INTER_LANCZOS4)
+
+        if abs(angle) > 1.2:
+            M_inv = cv2.getRotationMatrix2D((sw / 2.0, sh / 2.0), -angle, 1.0)
+            pred_sq = cv2.warpAffine(pred_sq, M_inv, (sw, sh), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
+
+        pred_roi = pred_sq[pt: sh - pb if pb else sh, pl: sw - pr if pr else sw]
+        if pred_roi.shape[:2] != roi.shape[:2]:
+            pred_roi = cv2.resize(pred_roi, (roi.shape[1], roi.shape[0]), interpolation=cv2.INTER_LANCZOS4)
+
+        roi_lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB).astype(np.float32)
+        pred_lab = cv2.cvtColor(pred_roi, cv2.COLOR_BGR2LAB).astype(np.float32)
+        l_diff = float(np.mean(roi_lab[:, :, 0]) - np.mean(pred_lab[:, :, 0]))
+        pred_lab[:, :, 0] = np.clip(pred_lab[:, :, 0] + 0.55 * l_diff, 0, 255)
+        pred_roi = cv2.cvtColor(pred_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
 
         mask = np.zeros(roi.shape[:2], dtype=np.float32)
         cv2.ellipse(
             mask,
             (roi.shape[1] // 2, roi.shape[0] // 2),
-            (max(1, int(roi.shape[1] * 0.42)), max(1, int(roi.shape[0] * 0.45))),
+            (max(1, int(roi.shape[1] * 0.44)), max(1, int(roi.shape[0] * 0.47))),
             0,
             0,
             360,
@@ -491,7 +563,7 @@ def _restore_faces_gfpgan(bgr, blend_strength=FACE_BLEND):
         mask = cv2.GaussianBlur(mask, (k, k), 0)[:, :, None]
 
         blended = roi.astype(np.float32) * (1.0 - mask) + pred_roi.astype(np.float32) * mask
-        out_img[y0:y1, x0:x1] = np.clip(blended, 0, 255).astype(np.uint8)
+        out_img[cy0:cy1, cx0:cx1] = np.clip(blended, 0, 255).astype(np.uint8)
         restored_count += 1
 
     del session
@@ -504,7 +576,7 @@ def ml_upscale_detailed(
     scale=4.0,
     model_name=None,
     face_restore=False,
-    face_strength=0.45,
+    face_strength=0.72,
     deblur=False,
     progress=None,
     cancel_check=None,
@@ -513,6 +585,8 @@ def ml_upscale_detailed(
         raise ValueError("Expected a valid BGR image.")
 
     t0 = time.time()
+    t_deblur = 0.0
+    t_gfpgan = 0.0
     scale = max(1.0, float(scale))
     info = _info(model_name)
     h, w = bgr.shape[:2]
@@ -527,33 +601,38 @@ def ml_upscale_detailed(
     work = bgr
     deblur_used = False
     deblur_note = None
-    run_deblur = bool(deblur)
-
-    def _deb_prog(frac, d, tot):
-        if progress is not None:
-            progress(0.45 * frac, d, tot)
-
-    def _esr_prog(frac, d, tot):
-        if progress is not None:
-            base_f = 0.45 if deblur_used else 0.0
-            span_f = 0.50 if deblur_used else 0.95
-            progress(base_f + span_f * frac, d, tot)
-
-    if run_deblur:
+    if deblur:
         if deblur_ready():
-            work = ai_deblur(
-                work,
-                strength=0.88,
-                progress=_deb_prog if progress else None,
-                cancel_check=cancel_check,
-            )
-            deblur_used = True
+            try:
+                td0 = time.time()
+                def _deb_prog(frac, d, tot):
+                    if progress is not None:
+                        progress(0.45 * frac, d, tot)
+                work = ai_deblur(
+                    work,
+                    strength=0.92,
+                    progress=_deb_prog if progress else None,
+                    cancel_check=cancel_check,
+                )
+                t_deblur = time.time() - td0
+                deblur_used = True
+            except InterruptedError:
+                raise
+            except Exception as deb_exc:
+                deblur_note = f"NAFNet deblur skipped ({deb_exc}); Real-ESRGAN and GFPGAN continued."
         else:
             deblur_note = (
                 f"Optional NAFNet deblur model ({DEBLUR_MODEL['file']}) not found in models/; "
                 "proceeding with Real-ESRGAN super-resolution."
             )
 
+    def _esr_prog(frac, d, tot):
+        if progress is not None:
+            base_f = 0.45 if deblur_used else 0.0
+            span_f = 0.45 if deblur_used else 0.85
+            progress(base_f + span_f * frac, d, tot)
+
+    te0 = time.time()
     session = _get_session(model_name)
 
     src = work
@@ -569,6 +648,7 @@ def ml_upscale_detailed(
         progress=_esr_prog if progress else None,
         cancel_check=cancel_check,
     )
+    t_esrgan = time.time() - te0
 
     del session
     gc.collect()
@@ -582,7 +662,9 @@ def ml_upscale_detailed(
     gfpgan_note = None
     if face_restore:
         if gfpgan_ready():
+            tg0 = time.time()
             out, faces_restored = _restore_faces_gfpgan(out, blend_strength=face_strength)
+            t_gfpgan = time.time() - tg0
         else:
             gfpgan_note = (
                 f"Optional GFPGAN model ({GFPGAN_MODEL['file']}) is not installed in models/; "
@@ -603,6 +685,9 @@ def ml_upscale_detailed(
         "orig_size": (w, h),
         "output_size": (out.shape[1], out.shape[0]),
         "elapsed": time.time() - t0,
+        "t_deblur": t_deblur,
+        "t_esrgan": t_esrgan,
+        "t_gfpgan": t_gfpgan,
         "faces_restored": faces_restored,
         "gfpgan_note": gfpgan_note,
     }
