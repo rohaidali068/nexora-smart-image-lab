@@ -1,6 +1,6 @@
 """
 NEXORA Smart Image Lab - app.py
-Professional AI Photo Enhancement, Deblurring, Super-Resolution & Pro Studio Platform
+Fast, responsive AI Photo Enhancement, Deblurring, Super-Resolution & Pro Studio Platform
 Run locally with:  python -m streamlit run app.py
 """
 import base64
@@ -342,7 +342,7 @@ if "initialized" not in st.session_state:
 DEFAULTS = {
     "k_mode": config.SMART_MODE,
     "k_strength": 60,
-    "k_size": "4K Export",
+    "k_size": "2x Upscaling",
     "k_face": True,
     "k_face_light": 45,
     "k_hl": 50,
@@ -360,7 +360,7 @@ for _k, _v in DEFAULTS.items():
 if st.session_state.k_mode not in config.MODES:
     st.session_state.k_mode = config.SMART_MODE
 if st.session_state.k_size not in config.SIZE_OPTIONS:
-    st.session_state.k_size = "4K Export"
+    st.session_state.k_size = "2x Upscaling"
 if st.session_state.k_ai_model not in AI_MODELS:
     st.session_state.k_ai_model = DEFAULT_MODEL
 
@@ -381,16 +381,16 @@ def load_image(file) -> Image.Image:
 def image_to_bytes(img: Image.Image, fmt: str = "PNG") -> bytes:
     buf = io.BytesIO()
     if fmt.upper() in ("JPG", "JPEG"):
-        img.convert("RGB").save(buf, "JPEG", quality=95, subsampling=0)
+        img.convert("RGB").save(buf, "JPEG", quality=94, subsampling=0)
     else:
-        img.save(buf, "PNG", compress_level=3)
+        img.save(buf, "PNG", compress_level=1)
     return buf.getvalue()
 
 
-def to_data_uri(img: Image.Image, fmt: str = "JPEG", quality: int = 90) -> str:
+def to_data_uri(img: Image.Image, fmt: str = "JPEG", quality: int = 88) -> str:
     buf = io.BytesIO()
     if fmt.upper() == "PNG":
-        img.convert("RGB").save(buf, "PNG", compress_level=3)
+        img.convert("RGB").save(buf, "PNG", compress_level=1)
         mime = "image/png"
     else:
         img.convert("RGB").save(buf, "JPEG", quality=quality, subsampling=0)
@@ -415,7 +415,7 @@ def save_result(name, before, after, mode, scale):
     original_path = config.UPLOAD_DIR / f"{rid}_original.jpg"
     enhanced_path = config.OUTPUT_DIR / f"{rid}_enhanced.jpg"
     before.save(original_path, "JPEG", quality=92)
-    after.save(enhanced_path, "JPEG", quality=95, subsampling=0)
+    after.save(enhanced_path, "JPEG", quality=94, subsampling=0)
     database.add_record(
         name,
         mode,
@@ -444,18 +444,17 @@ def apply_recommended():
     rec = info["recommended"]
     st.session_state.k_mode = rec["mode"] if rec["mode"] in config.MODES else config.SMART_MODE
     st.session_state.k_strength = rec["strength"]
-    st.session_state.k_size = rec["size"] if rec["size"] in config.SIZE_OPTIONS else "4K Export"
+    st.session_state.k_size = rec["size"] if rec["size"] in config.SIZE_OPTIONS else "2x Upscaling"
     st.session_state.k_face = rec["faces"]
     st.session_state.k_face_light = rec.get("face_light", 45)
     st.session_state.k_hl = rec["highlights"]
     st.session_state.k_viv = rec["vividness"]
     st.session_state.k_clar = rec["clarity"]
-    if ml_available() and rec.get("use_ai"):
-        st.session_state.k_ai = True
+    st.session_state.k_ai = bool(ml_available() and rec.get("use_ai"))
 
 
 # ----------------------------------------------------------------------
-# Splash & Loading Overlays
+# Splash & Fullscreen Loading Overlay
 # ----------------------------------------------------------------------
 def build_splash_html(logo_uri):
     import random
@@ -475,7 +474,7 @@ def build_splash_html(logo_uri):
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   text-align: center; overflow: hidden; font-family: 'Segoe UI', Arial, sans-serif;
   background: radial-gradient(circle at 50% 38%, #14338a 0%, #0b1437 48%, #050a1f 100%);
-  animation: nxFadeOut .85s ease 3.8s forwards;
+  animation: nxFadeOut .85s ease 3.6s forwards;
 }}
 #nx-splash .nx-welcome {{ z-index: 2; margin-top: 18px; color: #9ec5ff; font-size: 1.05rem; font-weight: 700; letter-spacing: .5em; padding-left: .5em; }}
 @keyframes nxFadeOut {{ to {{ opacity: 0; visibility: hidden; pointer-events: none; }} }}
@@ -491,7 +490,7 @@ def build_splash_html(logo_uri):
 #nx-splash .nx-title {{ z-index: 2; margin: 14px 0 0 0; font-weight: 800; font-size: clamp(2.4rem, 8vw, 4.8rem); color: #fff; letter-spacing: .12em; }}
 #nx-splash .nx-sub {{ z-index: 2; margin-top: 8px; color: #cfe0ff; font-size: 1rem; font-weight: 600; letter-spacing: .34em; }}
 #nx-splash .nx-bar {{ position: absolute; bottom: 9%; left: 50%; transform: translateX(-50%); z-index: 2; width: min(280px, 65vw); height: 5px; border-radius: 99px; background: rgba(255,255,255,.14); overflow: hidden; }}
-#nx-splash .nx-bar span {{ display: block; height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, #38bdf8, #6a8bff, #a78bfa); animation: nxLoad 3.4s ease-in-out .2s forwards; }}
+#nx-splash .nx-bar span {{ display: block; height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, #38bdf8, #6a8bff, #a78bfa); animation: nxLoad 3.2s ease-in-out .2s forwards; }}
 @keyframes nxLoad {{ to {{ width: 100%; }} }}
 </style>
 <div id="nx-splash">
@@ -521,37 +520,61 @@ def show_splash():
 LOADING_TEMPLATE = """
 <style>
 #nx-load { position: fixed; inset: 0; z-index: 1000001; display: flex; align-items: center; justify-content: center;
-  background: rgba(5,10,31,.88); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); font-family: 'Segoe UI', Arial, sans-serif; }
-#nx-load .box { text-align: center; padding: 2rem 2.2rem; border-radius: 24px; max-width: 520px; width: 90%;
+  background: rgba(5,10,31,.88); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  font-family: 'Segoe UI', Arial, sans-serif; animation: nxLIn .3s ease both; }
+@keyframes nxLIn { from { opacity: 0; } to { opacity: 1; } }
+#nx-load .box { text-align: center; padding: 2rem 2.2rem; border-radius: 26px; max-width: 540px; width: 90%;
   border: 2px solid transparent;
   background: linear-gradient(145deg, #0f1c4d, #08112e) padding-box,
-              linear-gradient(120deg, #38bdf8, #6a8bff, #a78bfa, #38bdf8) border-box; }
-#nx-load .spin { position: relative; width: 120px; height: 120px; margin: 0 auto 1.2rem auto; display: flex; align-items: center; justify-content: center; }
-#nx-load .r { position: absolute; inset: 0; border-radius: 50%; border: 4px solid transparent; border-top-color: #38bdf8; border-right-color: #a78bfa; animation: nxLSpin 1.1s linear infinite; }
+              linear-gradient(120deg, #38bdf8, #6a8bff, #a78bfa, #38bdf8) border-box;
+  background-size: 100% 100%, 300% 100%; animation: nxLBorder 5s linear infinite;
+  box-shadow: 0 0 70px rgba(56,130,255,.4); }
+@keyframes nxLBorder { to { background-position: 0 0, -300% 0; } }
+#nx-load .spin { position: relative; width: 138px; height: 138px; margin: 0 auto 1.2rem auto; display: flex; align-items: center; justify-content: center; }
+#nx-load .r { position: absolute; inset: 0; border-radius: 50%; border: 5px solid transparent;
+  border-top-color: #38bdf8; border-right-color: #6a8bff; animation: nxLSpin 1.1s linear infinite; }
+#nx-load .r2 { inset: 12px; border-width: 4px; border-top-color: transparent; border-right-color: transparent;
+  border-left-color: #a78bfa; border-bottom-color: #38bdf8; animation-duration: 1.8s; animation-direction: reverse; }
+#nx-load .r3 { inset: -8px; border-width: 2px; border-top-color: rgba(56,189,248,.35); border-right-color: transparent; animation-duration: 2.6s; }
 @keyframes nxLSpin { to { transform: rotate(360deg); } }
-#nx-load img { width: 72px; height: 72px; border-radius: 18px; }
-#nx-load h2 { margin: 0; color: #fff; font-size: 1.35rem; font-weight: 800; }
-#nx-load p { margin: .45rem 0 0 0; color: #b8cdf5; font-size: .96rem; }
+#nx-load img { width: 78px; height: 78px; border-radius: 18px; box-shadow: 0 0 28px rgba(56,130,255,.8); animation: nxLPulse 1.6s ease-in-out infinite; }
+@keyframes nxLPulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.09); } }
+#nx-load h2 { margin: 0; color: #fff; font-size: clamp(1.2rem, 3.2vw, 1.5rem); font-weight: 800; }
+#nx-load p { margin: .45rem 0 0 0; color: #b8cdf5; font-size: .98rem; }
+#nx-load .msgs { position: relative; height: 26px; margin-top: 1rem; }
+#nx-load .msgs span { position: absolute; left: 0; right: 0; color: #7fd4ff; font-weight: 600; letter-spacing: .02em; font-size: .92rem; opacity: 0;
+  animation: nxLMsg 10s infinite; }
+@keyframes nxLMsg { 0% { opacity: 0; transform: translateY(8px); } 4%,18% { opacity: 1; transform: translateY(0); } 22%,100% { opacity: 0; transform: translateY(-6px); } }
 #nx-load .bar { height: 6px; border-radius: 99px; margin-top: 1.2rem; background: rgba(255,255,255,.12); overflow: hidden; }
-#nx-load .bar span { display: block; height: 100%; width: 40%; border-radius: 99px; background: linear-gradient(90deg, #38bdf8, #a78bfa); animation: nxLBar 1.5s ease-in-out infinite; }
+#nx-load .bar span { display: block; height: 100%; width: 40%; border-radius: 99px;
+  background: linear-gradient(90deg, #38bdf8, #6a8bff, #a78bfa); animation: nxLBar 1.4s ease-in-out infinite; }
 @keyframes nxLBar { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
+#nx-load small { display: block; margin-top: .9rem; color: #7f97c8; font-size: .82rem; }
 </style>
 <div id="nx-load"><div class="box">
-  <div class="spin"><div class="r"></div>__LOGO__</div>
-  <h2>NEXORA is enhancing your photo</h2>
-  <p>Running AI deblurring, Real-ESRGAN super-resolution & detail polish...</p>
+  <div class="spin"><div class="r r3"></div><div class="r"></div><div class="r r2"></div>__LOGO__</div>
+  <h2>Please wait, NEXORA is working on it</h2>
+  <p>__SUBTITLE__</p>
+  <div class="msgs">
+    <span style="animation-delay:0s">🔍 Studying sharpness and fine details</span>
+    <span style="animation-delay:2.0s">🔇 Cleaning noise and compression</span>
+    <span style="animation-delay:4.0s">🙂 Keeping the real face natural and bright</span>
+    <span style="animation-delay:6.0s">📐 Building your high-clarity result</span>
+    <span style="animation-delay:8.0s">✨ Polishing highlights and colors</span>
+  </div>
   <div class="bar"><span></span></div>
+  <small>Please do not close this page while processing.</small>
 </div></div>
 """
 
 
-def loading_html():
+def loading_html(subtitle="Enhancing every detail of your photo..."):
     logo = ""
     if logo_img is not None:
         small = logo_img.copy()
-        small.thumbnail((180, 180), Image.LANCZOS)
+        small.thumbnail((200, 200), Image.LANCZOS)
         logo = f'<img src="{to_data_uri(small)}">'
-    return LOADING_TEMPLATE.replace("__LOGO__", logo)
+    return LOADING_TEMPLATE.replace("__LOGO__", logo).replace("__SUBTITLE__", subtitle)
 
 
 # ----------------------------------------------------------------------
@@ -566,8 +589,8 @@ def hero_html():
     return (
         '<div class="nx-card nx-hero">' + logo + '<div>'
         f'<h1>{config.APP_NAME}</h1><p>{config.APP_TAGLINE}</p>'
-        '<div class="nx-badges"><span>Real-ESRGAN AI</span><span>NAFNet Deblur</span>'
-        '<span>Pro Studio & BG AI</span><span>4K Export</span></div>'
+        '<div class="nx-badges"><span>Fast OpenCV Mode</span><span>Real-ESRGAN AI</span>'
+        '<span>NAFNet Deblur</span><span>Pro Studio & BG AI</span></div>'
         '</div></div>'
     )
 
@@ -622,7 +645,7 @@ def result_summary_html(res):
 
 def stats_html(res):
     b, a = res["before"], res["after"]
-    engine = "Real-ESRGAN AI" if res["report"]["ai_used"] else "NEXORA Engine"
+    engine = "Real-ESRGAN AI" if res["report"]["ai_used"] else "NEXORA Fast Engine"
     return (
         '<div class="nx-stats">'
         f'<div class="nx-stat"><small>Original</small><b>{b.width} × {b.height}</b></div>'
@@ -637,7 +660,7 @@ def empty_state_html():
         '<div class="nx-steps">'
         '<div class="nx-step"><div class="n">📤</div><b>1. Upload</b><br><small>Supports PNG, JPG, JPEG and WEBP photos.</small></div>'
         '<div class="nx-step"><div class="n">🔬</div><b>2. Smart Analysis</b><br><small>Measures sharpness, noise, compression, brightness & faces.</small></div>'
-        '<div class="nx-step"><div class="n">🚀</div><b>3. Restore & Export</b><br><small>Use Real-ESRGAN, NAFNet Deblur, Pro Studio & 4K Export.</small></div>'
+        '<div class="nx-step"><div class="n">🚀</div><b>3. Fast or AI Restore</b><br><small>Use Fast mode for instant polish, or Ultra HD / Pro AI when needed.</small></div>'
         '</div>'
     )
 
@@ -828,19 +851,20 @@ input[type=range] { flex: 1; min-width: 120px; accent-color: #38bdf8; }
 
 
 def build_viewer(before: Image.Image, after: Image.Image):
+    """Build fast synchronized Before/After viewer (1600px max preview; downloads stay full-res)."""
     aw, ah = after.size
     a = after.copy()
-    a.thumbnail((config.UHD_SIDE, config.UHD_SIDE), Image.LANCZOS)
+    a.thumbnail((1600, 1600), Image.LANCZOS)
     b = before.copy()
-    b.thumbnail((config.UHD_SIDE, config.UHD_SIDE), Image.LANCZOS)
+    b.thumbnail((1600, 1600), Image.LANCZOS)
     if b.size != a.size:
         b = b.resize(a.size, Image.LANCZOS)
 
     max_w = int(min(1100, max(420, 740.0 * aw / max(1, ah))))
     html = (
         VIEWER_TEMPLATE
-        .replace("__AFTER__", to_data_uri(a, "JPEG", 94))
-        .replace("__BEFORE__", to_data_uri(b, "JPEG", 92))
+        .replace("__AFTER__", to_data_uri(a, "JPEG", 90))
+        .replace("__BEFORE__", to_data_uri(b, "JPEG", 88))
         .replace("__AW__", str(aw))
         .replace("__AH__", str(ah))
         .replace("__MAXW__", str(max_w))
@@ -862,7 +886,6 @@ auth.require_login(logo_img)
 # Left Sidebar: Account, Modes, AI Engines & Optional Portrait GFPGAN
 # ----------------------------------------------------------------------
 with st.sidebar:
-    st.caption("Version 2026-12-09")
     if logo_img is not None:
         st.image(logo_img, width=130)
 
@@ -873,20 +896,28 @@ with st.sidebar:
     st.selectbox("Enhancement mode", list(config.MODES.keys()), key="k_mode")
     st.caption(config.MODES[st.session_state.k_mode])
 
+    is_fast_mode = st.session_state.k_mode == "Fast Enhancement"
+    if is_fast_mode:
+        st.info("Fast mode uses lightweight OpenCV only (no heavy AI models loaded).")
+
     st.slider("Strength", 0, 100, key="k_strength")
     st.selectbox(
         "Output resolution",
         config.SIZE_OPTIONS,
         key="k_size",
-        help="4K Export outputs up to 3840px on the longest side while maintaining aspect ratio.",
+        help="2x Upscaling is fast on laptops & mobile; 4K Export outputs up to 3840px.",
     )
-    st.toggle("Face care (natural skin & identity)", key="k_face")
+    st.toggle(
+        "Face care (natural skin & identity)",
+        key="k_face",
+        disabled=is_fast_mode,
+    )
     st.slider(
         "Face light & whiteness",
         0,
         100,
         key="k_face_light",
-        disabled=not st.session_state.k_face,
+        disabled=is_fast_mode or (not st.session_state.k_face),
         help="Brightens faces and softens harsh facial contrast after enhancement.",
     )
 
@@ -905,23 +936,23 @@ with st.sidebar:
     st.toggle(
         "Enable Real-ESRGAN AI",
         key="k_ai",
-        disabled=not AI_READY,
-        help="Uses Real-ESRGAN ONNX super-resolution (auto-enabled in Ultra HD & Pro AI Restoration).",
+        disabled=(not AI_READY) or is_fast_mode,
+        help="Auto-used in Ultra HD & Pro AI Restoration; optional in HD/Smart/Portrait.",
     )
     st.selectbox(
         "AI model",
         list(AI_MODELS.keys()),
         key="k_ai_model",
-        disabled=not AI_READY,
+        disabled=(not AI_READY) or is_fast_mode,
     )
 
     st.toggle(
         "AI Deblurring (NAFNet)",
         key="k_deblur",
-        disabled=not AI_READY,
-        help="Runs NAFNet ONNX deblurring before Real-ESRGAN for severely blurry photos.",
+        disabled=(not AI_READY) or is_fast_mode,
+        help="Auto-used in Professional AI Restoration when model is installed.",
     )
-    if st.session_state.k_deblur and AI_READY and not deblur_ready():
+    if st.session_state.k_deblur and AI_READY and not is_fast_mode and not deblur_ready():
         st.warning("NAFNet model (~92 MB) is not downloaded yet.")
         if st.button("⬇️ Download NAFNet (~92 MB)", key="sb_dl_deblur", use_container_width=True):
             with st.spinner("Downloading NAFNet ONNX model..."):
@@ -936,18 +967,18 @@ with st.sidebar:
     st.toggle(
         "Optional Portrait GFPGAN",
         key="k_gfpgan",
-        disabled=not AI_READY,
-        help="Optional face restoration. Disabled by default; preserves real identity.",
+        disabled=(not AI_READY) or is_fast_mode,
+        help="Disabled by default. Enhances facial clarity only when toggled ON.",
     )
     st.slider(
         "GFPGAN Restoration Strength",
         15,
         85,
         key="k_gfpgan_strength",
-        disabled=not st.session_state.k_gfpgan,
+        disabled=is_fast_mode or (not st.session_state.k_gfpgan),
         help="Controls blend strength to prevent artificial or over-smoothed faces.",
     )
-    if st.session_state.k_gfpgan and AI_READY and not gfpgan_ready():
+    if st.session_state.k_gfpgan and AI_READY and not is_fast_mode and not gfpgan_ready():
         st.error("GFPGAN model (GFPGANv1.4.onnx, ~340 MB) is not downloaded yet.")
         if st.button("⬇️ Download GFPGAN (~340 MB)", key="sb_dl_gfp", use_container_width=True):
             with st.spinner("Downloading GFPGANv1.4.onnx..."):
@@ -971,6 +1002,7 @@ with st.sidebar:
 # ----------------------------------------------------------------------
 st.markdown(hero_html(), unsafe_allow_html=True)
 loading_slot = st.empty()
+progress_slot = st.empty()
 
 tab_enhance, tab_studio, tab_about, tab_history = st.tabs(
     ["✨ Enhance", "🎨 Pro Studio", "ℹ️ About", "🕘 History"]
@@ -978,21 +1010,38 @@ tab_enhance, tab_studio, tab_about, tab_history = st.tabs(
 
 
 # ----------------------------------------------------------------------
-# TAB 1 - Enhance
+# TAB 1 - Enhance (Strict Mode-Gated AI + NEXORA Loading Page + Progress)
 # ----------------------------------------------------------------------
 def run_enhancement(original, info, eff_scale, name):
     ss = st.session_state
-    loading_slot.markdown(loading_html(), unsafe_allow_html=True)
-    try:
-        ai_mode = ss.k_mode in ("Ultra HD Enhancement", "Professional AI Restoration")
-        use_ai = bool((ss.k_ai or ai_mode) and ml_available())
+    mode = ss.k_mode
+    is_fast = mode == "Fast Enhancement"
+    is_ultra = mode == "Ultra HD Enhancement"
+    is_pro_ai = mode == "Professional AI Restoration"
 
+    use_ai = (not is_fast) and ml_available() and (ss.k_ai or is_ultra or is_pro_ai)
+    use_deblur = use_ai and (ss.k_deblur or is_pro_ai) and deblur_ready()
+    use_gfp = (not is_fast) and ss.k_gfpgan and gfpgan_ready()
+
+    subtitle = (
+        f"Running {mode} with AI restoration..."
+        if use_ai
+        else f"Applying {mode} (fast optimization)..."
+    )
+    loading_slot.markdown(loading_html(subtitle), unsafe_allow_html=True)
+    pbar = progress_slot.progress(0.05, text="Preparing image...")
+
+    try:
         upscaler = None
         if use_ai:
             model = ss.k_ai_model
-            use_deblur = bool((ss.k_deblur or ss.k_mode == "Professional AI Restoration") and deblur_ready())
-            use_gfp = bool(ss.k_gfpgan and gfpgan_ready())
             gfp_str = float(ss.k_gfpgan_strength) / 100.0
+
+            def _on_ai_progress(frac, done, total):
+                pct = min(0.88, 0.12 + 0.76 * float(frac))
+                label = "Running NAFNet + Real-ESRGAN AI" if use_deblur else "Running Real-ESRGAN AI"
+                pbar.progress(pct, text=f"{label} (step {done}/{total})...")
+
             upscaler = lambda bgr, sc: ml_upscale_detailed(
                 bgr,
                 sc,
@@ -1000,28 +1049,39 @@ def run_enhancement(original, info, eff_scale, name):
                 face_restore=use_gfp,
                 face_strength=gfp_str,
                 deblur=use_deblur,
+                progress=_on_ai_progress,
             )[0]
+        elif use_gfp:
+            gfp_str = float(ss.k_gfpgan_strength) / 100.0
+            from ml_engine import _restore_faces_gfpgan
+            upscaler = lambda bgr, sc: _restore_faces_gfpgan(bgr, blend_strength=gfp_str)[0]
+
+        if not use_ai:
+            pbar.progress(0.35, text=f"Applying {mode} (fast OpenCV engine)...")
 
         t0 = time.time()
         enhanced, report = enhance_image(
             original,
-            mode=ss.k_mode,
+            mode=mode,
             strength=ss.k_strength,
             scale=eff_scale,
-            face_fix=ss.k_face,
+            face_fix=ss.k_face and (not is_fast),
             highlights=ss.k_hl,
             vividness=ss.k_viv,
             clarity=ss.k_clar,
-            face_glow=info["recommended"].get("face_glow", 40) if ss.k_face else 0,
-            face_light=ss.k_face_light if ss.k_face else 0,
+            face_glow=info["recommended"].get("face_glow", 40) if (ss.k_face and not is_fast) else 0,
+            face_light=ss.k_face_light if (ss.k_face and not is_fast) else 0,
             info=info,
             upscaler=upscaler,
         )
+
+        pbar.progress(0.92, text="Computing quality metrics & saving...")
         after_info = analyze_image(enhanced)
-        save_result(name, original, enhanced, ss.k_mode, eff_scale)
+        save_result(name, original, enhanced, mode, eff_scale)
         viewer_html, viewer_h = build_viewer(original, enhanced)
         png_bytes = image_to_bytes(enhanced, "PNG")
         jpg_bytes = image_to_bytes(enhanced, "JPEG")
+        pbar.progress(1.0, text="Done!")
 
         ss.result = {
             "before": original,
@@ -1042,6 +1102,7 @@ def run_enhancement(original, info, eff_scale, name):
         return False, str(exc)
     finally:
         loading_slot.empty()
+        progress_slot.empty()
 
 
 with tab_enhance:
@@ -1108,15 +1169,15 @@ with tab_enhance:
                 st.markdown(
                     '<div class="nx-card"><div class="nx-ok"><span class="big">✅</span><div>'
                     '<h3 style="margin:0">Enhancement complete</h3>'
-                    f'<span style="color:#9db4de">Enhanced to {res["after"].width} × {res["after"].height}px. '
-                    'Drag the slider or zoom up to 400% to inspect genuine recovered & AI-reconstructed details.</span>'
+                    f'<span style="color:#9db4de">Enhanced to {res["after"].width} × {res["after"].height}px in '
+                    f'{res["secs"]:.1f}s. Drag the slider or zoom up to 400% to compare.</span>'
                     '</div></div></div>',
                     unsafe_allow_html=True,
                 )
                 if st.session_state.get("ai_note"):
                     st.warning(f"AI note: {st.session_state.ai_note}")
-                if st.session_state.k_gfpgan and not gfpgan_ready():
-                    st.info("Optional Portrait GFPGAN was enabled, but GFPGANv1.4.onnx is not installed yet—Real-ESRGAN ran without GFPGAN.")
+                if st.session_state.k_gfpgan and not gfpgan_ready() and st.session_state.k_mode != "Fast Enhancement":
+                    st.info("Optional Portrait GFPGAN is enabled, but GFPGANv1.4.onnx is not downloaded yet.")
 
                 components.html(res["viewer_html"], height=res["viewer_h"])
                 st.markdown(stats_html(res), unsafe_allow_html=True)
@@ -1203,7 +1264,7 @@ with tab_about:
               <ol style="color:#cfdcf7;line-height:1.75;padding-left:1.25rem;margin:0">
                 <li>Create an account or log in (with Remember Me support).</li>
                 <li>Upload an image.</li>
-                <li>Choose an enhancement mode or open Pro Studio.</li>
+                <li>Choose Fast/HD mode or Ultra HD / Pro Studio.</li>
                 <li>Adjust manual tools, Background Blur, Background Remover, or AI Ultra Restore.</li>
                 <li>Preview the result.</li>
                 <li>Compare original and enhanced images up to 400%.</li>
@@ -1220,7 +1281,7 @@ with tab_about:
         <div class="nx-tech-grid">
           <div class="nx-tech"><b>🐍 Python</b><small>Core application architecture, data processing, and AI orchestration.</small></div>
           <div class="nx-tech"><b>🎈 Streamlit</b><small>Interactive web UI, responsive workspace, and Streamlit Community Cloud hosting.</small></div>
-          <div class="nx-tech"><b>👁️ OpenCV & NumPy</b><small>Real-time color, sharpness, blur, denoising, face detection, and image analysis.</small></div>
+          <div class="nx-tech"><b>👁️ OpenCV & NumPy</b><small>Fast enhancement, sharpness, blur, denoising, face detection, and image analysis.</small></div>
           <div class="nx-tech"><b>🖼️ Pillow (PIL)</b><small>EXIF orientation handling, transparent RGBA PNG support, and high-res export.</small></div>
           <div class="nx-tech"><b>🤖 ONNX Runtime AI</b><small>Real-ESRGAN super-resolution, NAFNet deblurring, U2-Net segmentation, and optional GFPGAN.</small></div>
           <div class="nx-tech"><b>🗄️ SQLite & bcrypt</b><small>Secure password hashing, Remember Me token sessions, login history, and 48h cleanup.</small></div>

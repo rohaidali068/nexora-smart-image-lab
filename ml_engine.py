@@ -1,13 +1,9 @@
 """
 NEXORA Smart Image Lab - ml_engine.py
-Genuine CPU/GPU ONNX Runtime AI engines:
+CPU/GPU ONNX Runtime AI engines optimized for Intel Core i5-7300U (8 GB RAM) & Cloud:
   1. Super-Resolution: Real-ESRGAN (realesr-general-x4v3.onnx ~5 MB, RealESRGAN_x4plus.onnx ~70 MB)
   2. AI Deblurring:    NAFNet REDS-64 (deblurring_nafnet_2025may.onnx ~91.7 MB, OpenCV Zoo)
   3. Face Restoration: Optional GFPGAN (GFPGANv1.4.onnx ~340 MB) with adjustable strength
-
-Memory-safe for 8 GB RAM laptops & Streamlit Community Cloud:
-- Keeps lightweight models cached, and evicts heavy (>30 MB) ONNX sessions automatically
-  so multiple heavy networks never pile up in RAM simultaneously.
 """
 from collections import OrderedDict
 import gc
@@ -37,8 +33,8 @@ MODELS = {
         ],
         "min_mb": 1.0,
         "size_mb": 5,
-        "max_side": 1280,
-        "tile": 128,
+        "max_side": 768,
+        "tile": 256,
         "pad": 12,
         "heavy": False,
     },
@@ -50,8 +46,8 @@ MODELS = {
         ],
         "min_mb": 50.0,
         "size_mb": 70,
-        "max_side": 640,
-        "tile": 96,
+        "max_side": 512,
+        "tile": 192,
         "pad": 12,
         "heavy": True,
     },
@@ -66,8 +62,8 @@ DEBLUR_MODEL = {
     ],
     "min_mb": 60.0,
     "size_mb": 92,
-    "max_side": 960,
-    "tile": 192,
+    "max_side": 640,
+    "tile": 256,
     "pad": 16,
     "heavy": True,
 }
@@ -85,13 +81,13 @@ GFPGAN_MODEL = {
 }
 
 SCALE = 4
-AI_BLEND = 0.80      # Keeps natural texture while eliminating pixelation
-FACE_BLEND = 0.45    # Default conservative identity-preserving GFPGAN blend
+AI_BLEND = 0.80
+FACE_BLEND = 0.45
 INSTALL_HINT = "ONNX Runtime is not installed. Run: python -m pip install onnxruntime"
 
 _lock = threading.RLock()
 _light_sessions = {}
-_heavy_sessions = OrderedDict()   # Max 1 heavy model in RAM at once to prevent OOM
+_heavy_sessions = OrderedDict()
 
 
 def _info(model_name=None):
@@ -123,9 +119,6 @@ def _available_providers():
     return ordered or avail
 
 
-# ----------------------------------------------------------------------
-# Lightweight status checks
-# ----------------------------------------------------------------------
 def ml_available() -> bool:
     try:
         return ort is not None and len(_available_providers()) > 0
@@ -188,9 +181,6 @@ def ai_status(model_name=None) -> dict:
     }
 
 
-# ----------------------------------------------------------------------
-# Model Downloader (one-time)
-# ----------------------------------------------------------------------
 def _download_file(urls, dest, min_mb, progress=None, label="AI model"):
     config.MODELS_DIR.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".download")
@@ -264,9 +254,6 @@ def download_gfpgan_model(progress=None):
     )
 
 
-# ----------------------------------------------------------------------
-# Memory-Safe Session Cache (max 1 heavy >30 MB model in RAM at once)
-# ----------------------------------------------------------------------
 def _build_ort_session(model_path_str: str):
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
@@ -288,7 +275,6 @@ def _get_cached_session(model_path_str: str, heavy: bool):
             _heavy_sessions.move_to_end(model_path_str)
             return _heavy_sessions[model_path_str]
 
-        # Evict any other heavy model to stay safe inside 8 GB laptop / 1 GB Cloud RAM
         while len(_heavy_sessions) >= 1:
             _, old_sess = _heavy_sessions.popitem(last=False)
             del old_sess
@@ -334,14 +320,7 @@ def _get_gfpgan_session():
     return _get_cached_session(str(path), heavy=True)
 
 
-# ----------------------------------------------------------------------
-# Tiled NAFNet AI Deblurring
-# ----------------------------------------------------------------------
 def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
-    """
-    Genuine deep-learning deblurring & artifact cleanup using NAFNet ONNX.
-    Tiles & reflects-pads each patch to a multiple of 32 for encoder-decoder safety.
-    """
     if not isinstance(bgr, np.ndarray) or bgr.ndim != 3 or bgr.shape[2] != 3 or bgr.size == 0:
         raise ValueError("Expected a valid BGR image.")
 
@@ -376,7 +355,6 @@ def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
             piece = src[y0:y1, x0:x1]
             ph, pw = piece.shape[:2]
 
-            # Pad to multiple of 32 for NAFNet encoder-decoder skip connections
             pad_h = (32 - (ph % 32)) % 32
             pad_w = (32 - (pw % 32)) % 32
             if pad_h or pad_w:
@@ -399,6 +377,7 @@ def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
             if progress is not None:
                 progress(done / total, done, total)
 
+    del session
     if out.shape[:2] != (h, w):
         out = cv2.resize(out, (w, h), interpolation=cv2.INTER_LANCZOS4)
 
@@ -409,9 +388,6 @@ def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
     return np.ascontiguousarray(out)
 
 
-# ----------------------------------------------------------------------
-# Tiled Real-ESRGAN Super-Resolution
-# ----------------------------------------------------------------------
 def _run_tile(session, tile_bgr):
     rgb = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2RGB)
     x = np.transpose(rgb.astype(np.float32) / 255.0, (2, 0, 1))[None, ...]
@@ -453,15 +429,7 @@ def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
     return out
 
 
-# ----------------------------------------------------------------------
-# Optional Selective GFPGAN Portrait Restoration (Identity-Preserving)
-# ----------------------------------------------------------------------
 def _restore_faces_gfpgan(bgr, blend_strength=FACE_BLEND):
-    """
-    Apply GFPGANv1.4.onnx selectively only inside detected faces with soft
-    elliptical feathering and capped blend strength (0.15..0.65) so facial shape,
-    eyes, nose, lips, skin tone, and hairstyle remain faithful to the original person.
-    """
     cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
     cascade = cv2.CascadeClassifier(cascade_path)
     if cascade.empty():
@@ -526,13 +494,11 @@ def _restore_faces_gfpgan(bgr, blend_strength=FACE_BLEND):
         out_img[y0:y1, x0:x1] = np.clip(blended, 0, 255).astype(np.uint8)
         restored_count += 1
 
+    del session
     gc.collect()
     return out_img, restored_count
 
 
-# ----------------------------------------------------------------------
-# Unified Public AI Restoration Pipeline
-# ----------------------------------------------------------------------
 def ml_upscale_detailed(
     bgr,
     scale=4.0,
@@ -543,11 +509,6 @@ def ml_upscale_detailed(
     progress=None,
     cancel_check=None,
 ):
-    """
-    Run genuine AI pipeline:
-      Optional NAFNet Deblur -> Real-ESRGAN Super-Resolution -> Optional Selective GFPGAN
-    Returns (enhanced_bgr, metadata_dict).
-    """
     if not isinstance(bgr, np.ndarray) or bgr.ndim != 3 or bgr.shape[2] != 3 or bgr.size == 0:
         raise ValueError("Expected a valid BGR image.")
 
@@ -566,14 +527,26 @@ def ml_upscale_detailed(
     work = bgr
     deblur_used = False
     deblur_note = None
-    if deblur:
+    run_deblur = bool(deblur)
+
+    def _deb_prog(frac, d, tot):
+        if progress is not None:
+            progress(0.45 * frac, d, tot)
+
+    def _esr_prog(frac, d, tot):
+        if progress is not None:
+            base_f = 0.45 if deblur_used else 0.0
+            span_f = 0.50 if deblur_used else 0.95
+            progress(base_f + span_f * frac, d, tot)
+
+    if run_deblur:
         if deblur_ready():
             work = ai_deblur(
-    work,
-    strength=0.88,
-    progress=progress,
-    cancel_check=cancel_check,
-)
+                work,
+                strength=0.88,
+                progress=_deb_prog if progress else None,
+                cancel_check=cancel_check,
+            )
             deblur_used = True
         else:
             deblur_note = (
@@ -589,15 +562,14 @@ def ml_upscale_detailed(
         src = cv2.resize(work, (max(1, int(w * r)), max(1, int(h * r))), interpolation=cv2.INTER_AREA)
 
     restored = _run_tiled(
-    session,
-    src,
-    info["tile"],
-    info["pad"],
-    progress=progress,
-    cancel_check=cancel_check,
-)
+        session,
+        src,
+        info["tile"],
+        info["pad"],
+        progress=_esr_prog if progress else None,
+        cancel_check=cancel_check,
+    )
 
-    # Release the local session reference before optional GFPGAN loads.
     del session
     gc.collect()
 
@@ -616,6 +588,9 @@ def ml_upscale_detailed(
                 f"Optional GFPGAN model ({GFPGAN_MODEL['file']}) is not installed in models/; "
                 "Real-ESRGAN completed without GFPGAN."
             )
+
+    if progress is not None:
+        progress(1.0, 1, 1)
 
     del restored, ai, base, work
     gc.collect()
