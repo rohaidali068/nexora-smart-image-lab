@@ -1,6 +1,7 @@
 """
 NEXORA Smart Image Lab - app.py
-Professional AI Photo Enhancement, Deblurring, Super-Resolution & Pro Studio Platform
+Two-Stage AI Photo Enhancement (Stage 1: Deblur/Real-ESRGAN; Stage 2: YuNet + GFPGAN/CodeFormer)
+& Pro Studio Platform.
 Run locally with:  python -m streamlit run app.py
 """
 import base64
@@ -23,15 +24,18 @@ import edit_studio
 import theme
 from enhancement_engine import analyze_image, enhance_image, smart_ai_needed
 
-# Real AI engines: Real-ESRGAN ONNX + NAFNet Deblur ONNX + Optional Portrait GFPGAN ONNX
 try:
     from ml_engine import (
         DEFAULT_MODEL,
+        FACE_MODELS,
         MODELS as AI_MODELS,
         ai_status,
+        codeformer_ready,
         deblur_ready,
+        download_codeformer_model,
         download_deblur_model,
         download_gfpgan_model,
+        face_model_ready,
         gfpgan_ready,
         is_model_loaded,
         ml_available,
@@ -42,6 +46,7 @@ try:
 except Exception as e:
     AI_IMPORT_ERROR = str(e)
     AI_MODELS = {"Fast (recommended for laptops)": {}}
+    FACE_MODELS = ["GFPGAN v1.4", "CodeFormer (Identity Fidelity)"]
     DEFAULT_MODEL = "Fast (recommended for laptops)"
 
     def ml_available():
@@ -51,6 +56,12 @@ except Exception as e:
         return False
 
     def gfpgan_ready():
+        return False
+
+    def codeformer_ready():
+        return False
+
+    def face_model_ready(face_model="GFPGAN v1.4"):
         return False
 
     def is_model_loaded(model_name=None):
@@ -63,6 +74,9 @@ except Exception as e:
         raise RuntimeError(AI_IMPORT_ERROR)
 
     def download_gfpgan_model(progress=None):
+        raise RuntimeError(AI_IMPORT_ERROR)
+
+    def download_codeformer_model(progress=None):
         raise RuntimeError(AI_IMPORT_ERROR)
 
     def ml_upscale_detailed(bgr, scale, model_name=None, **kwargs):
@@ -78,6 +92,7 @@ except Exception as e:
             "error": AI_IMPORT_ERROR,
             "device": "CPU",
             "gfpgan_ready": False,
+            "codeformer_ready": False,
             "deblur_ready": False,
         }
 
@@ -172,9 +187,6 @@ except Exception:
         logo_img = None
 
 
-# ----------------------------------------------------------------------
-# Page setup & Responsive Dark Navy/Blue/Purple Theme CSS
-# ----------------------------------------------------------------------
 st.set_page_config(
     page_title=config.APP_NAME,
     page_icon=logo_img if logo_img is not None else "✨",
@@ -266,8 +278,6 @@ footer { visibility: hidden; }
 .nx-good { color: #4ade80; font-weight: 700; }
 .nx-warn { color: #fbbf24; font-weight: 700; }
 .nx-bad { color: #f87171; font-weight: 700; }
-.nx-ok { display: flex; align-items: center; gap: 12px; }
-.nx-ok .big { font-size: 1.75rem; }
 
 .nx-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 1rem 0; }
 .nx-step {
@@ -366,7 +376,9 @@ DEFAULTS = {
     "k_ai_model": DEFAULT_MODEL,
     "k_deblur": False,
     "k_gfpgan": False,
-    "k_gfpgan_strength": 65,
+    "k_face_model": FACE_MODELS[0],
+    "k_gfpgan_strength": 72,
+    "k_codeformer_fidelity": 70,
 }
 for _k, _v in DEFAULTS.items():
     st.session_state.setdefault(_k, _v)
@@ -377,11 +389,10 @@ if st.session_state.k_size not in config.SIZE_OPTIONS:
     st.session_state.k_size = "2x Upscaling"
 if st.session_state.k_ai_model not in AI_MODELS:
     st.session_state.k_ai_model = DEFAULT_MODEL
+if st.session_state.k_face_model not in FACE_MODELS:
+    st.session_state.k_face_model = FACE_MODELS[0]
 
 
-# ----------------------------------------------------------------------
-# Helper functions
-# ----------------------------------------------------------------------
 def load_image(file) -> Image.Image:
     img = Image.open(file)
     fmt = (img.format or "").upper()
@@ -616,7 +627,7 @@ def hero_html():
     return (
         '<div class="nx-card nx-hero">' + logo + '<div>'
         f'<h1>{config.APP_NAME}</h1><p>{config.APP_TAGLINE}</p>'
-        '<div class="nx-badges"><span>Real-ESRGAN AI</span><span>NAFNet Deblur</span>'
+        '<div class="nx-badges"><span>Real-ESRGAN AI</span><span>GFPGAN / CodeFormer</span>'
         '<span>Pro Studio & BG AI</span><span>4K Export</span></div>'
         '</div></div>'
     )
@@ -672,7 +683,7 @@ def result_summary_html(res):
 
 def stats_html(res):
     b, a = res["before"], res["after"]
-    engine = "Real-ESRGAN AI" if res["report"]["ai_used"] else "NEXORA OpenCV"
+    engine = "Two-Stage AI" if res["report"]["ai_used"] else "NEXORA OpenCV"
     return (
         '<div class="nx-stats">'
         f'<div class="nx-stat"><small>Original</small><b>{b.width} × {b.height}</b></div>'
@@ -687,7 +698,7 @@ def empty_state_html():
         '<div class="nx-steps">'
         '<div class="nx-step"><div class="n">📤</div><b>1. Upload</b><br><small>Supports PNG, JPG, JPEG and WEBP photos.</small></div>'
         '<div class="nx-step"><div class="n">🔬</div><b>2. Smart Analysis</b><br><small>Measures sharpness, noise, compression, brightness & faces.</small></div>'
-        '<div class="nx-step"><div class="n">🚀</div><b>3. Restore & Export</b><br><small>Fast OpenCV mode, Real-ESRGAN AI, Pro Studio & 4K Export.</small></div>'
+        '<div class="nx-step"><div class="n">🚀</div><b>3. Two-Stage AI</b><br><small>Real-ESRGAN restoration + GFPGAN/CodeFormer face clarity + Pro Studio.</small></div>'
         '</div>'
     )
 
@@ -909,7 +920,7 @@ auth.require_login(logo_img)
 
 
 # ----------------------------------------------------------------------
-# Left Sidebar: Account, Modes, Honest AI Status & Optional Portrait GFPGAN
+# Left Sidebar
 # ----------------------------------------------------------------------
 with st.sidebar:
     if logo_img is not None:
@@ -940,7 +951,7 @@ with st.sidebar:
         help="Brightens faces and softens harsh facial contrast after enhancement.",
     )
 
-    st.markdown("**🤖 AI Ultra Restore (Real-ESRGAN & Deblur)**")
+    st.markdown("**🤖 AI Ultra Restore (Stage 1: Real-ESRGAN)**")
     ai_info = ai_status(st.session_state.get("k_ai_model"))
     AI_READY = ai_info.get("available", False)
 
@@ -970,12 +981,7 @@ with st.sidebar:
         disabled=(not AI_READY) or fast_selected,
         help="Fast mode is OpenCV-only. Smart Auto (on blurry/low-res photos), Ultra HD & Pro AI use Real-ESRGAN.",
     )
-    st.selectbox(
-        "AI model",
-        list(AI_MODELS.keys()),
-        key="k_ai_model",
-        disabled=(not AI_READY) or fast_selected,
-    )
+    st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected)
 
     st.toggle(
         "AI Deblurring (NAFNet)",
@@ -993,28 +999,50 @@ with st.sidebar:
                 except Exception as exc:
                     st.error(f"Download failed: {exc}")
 
-    # Preserved Left Sidebar Section: Optional Portrait GFPGAN (OFF by default)
-    st.markdown("**🙂 Optional Portrait GFPGAN**")
+    # Preserved Left Sidebar Section: Optional Portrait GFPGAN (+ CodeFormer option)
+    st.markdown("**🙂 Optional Portrait GFPGAN (Stage 2 Face AI)**")
     st.toggle(
         "Optional Portrait GFPGAN",
         key="k_gfpgan",
         disabled=(not AI_READY) or fast_selected,
-        help="Optional face restoration. Disabled by default; preserves real identity.",
+        help="Enables Stage 2 face restoration (YuNet 5-point alignment + GFPGAN/CodeFormer). Disabled by default.",
+    )
+    st.selectbox(
+        "Face restoration model",
+        FACE_MODELS,
+        key="k_face_model",
+        disabled=(not st.session_state.k_gfpgan) or fast_selected,
     )
     st.slider(
-        "GFPGAN Restoration Strength",
+        "Face Restoration Strength",
         20,
         90,
         key="k_gfpgan_strength",
         disabled=(not st.session_state.k_gfpgan) or fast_selected,
-        help="Controls blend strength to prevent artificial or over-smoothed faces.",
+        help="Controls blend strength to prevent artificial or plastic-looking skin.",
     )
-    if st.session_state.k_gfpgan and AI_READY and not fast_selected and not gfpgan_ready():
-        st.error("GFPGAN model (GFPGANv1.4.onnx, ~340 MB) is not downloaded yet.")
-        if st.button("⬇️ Download GFPGAN (~340 MB)", key="sb_dl_gfp", use_container_width=True):
-            with st.spinner("Downloading GFPGANv1.4.onnx..."):
+    if "CodeFormer" in st.session_state.k_face_model:
+        st.slider(
+            "CodeFormer Identity Fidelity",
+            20,
+            100,
+            key="k_codeformer_fidelity",
+            disabled=(not st.session_state.k_gfpgan) or fast_selected,
+            help="Higher = closer to original face identity; lower = stronger reconstruction.",
+        )
+
+    sel_face_model = st.session_state.k_face_model
+    if st.session_state.k_gfpgan and AI_READY and not fast_selected and not face_model_ready(sel_face_model):
+        is_cf = "CodeFormer" in sel_face_model
+        fname = "codeformer.onnx (~377 MB)" if is_cf else "GFPGANv1.4.onnx (~340 MB)"
+        st.error(f"Missing face model: {fname} is not downloaded yet.")
+        if st.button(f"⬇️ Download {sel_face_model}", key="sb_dl_face", use_container_width=True):
+            with st.spinner(f"Downloading {fname}..."):
                 try:
-                    download_gfpgan_model()
+                    if is_cf:
+                        download_codeformer_model()
+                    else:
+                        download_gfpgan_model()
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Download failed: {exc}")
@@ -1050,7 +1078,8 @@ def _build_proc_signature(source_key, eff_scale):
             source_key, ss.k_mode, int(ss.k_strength), round(eff_scale, 3),
             bool(ss.k_face), int(ss.k_face_light), int(ss.k_hl), int(ss.k_viv),
             int(ss.k_clar), bool(ss.k_ai), ss.k_ai_model, bool(ss.k_deblur),
-            bool(ss.k_gfpgan), int(ss.k_gfpgan_strength),
+            bool(ss.k_gfpgan), ss.k_face_model, int(ss.k_gfpgan_strength),
+            int(ss.k_codeformer_fidelity),
         ],
         sort_keys=True,
     )
@@ -1060,7 +1089,6 @@ def run_enhancement(original, info, eff_scale, name, source_key):
     ss = st.session_state
     sig = _build_proc_signature(source_key, eff_scale)
 
-    # Reuse result instantly if image & settings are identical
     if ss.get("result") is not None and ss.get("proc_sig") == sig:
         return True, None
 
@@ -1073,26 +1101,32 @@ def run_enhancement(original, info, eff_scale, name, source_key):
         is_ultra = mode == "Ultra HD Enhancement"
         is_pro_ai = mode == "Professional AI Restoration"
         is_smart_ai = (mode == config.SMART_MODE) and smart_ai_needed(info)
+        is_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
 
-        # Strict mode gating: Fast mode NEVER loads or runs AI models
-        use_ai = False if is_fast else bool((ss.k_ai or is_ultra or is_pro_ai or is_smart_ai) and ml_available())
+        want_gfp = False if is_fast else bool(ss.k_gfpgan)
+        use_gfp = want_gfp and face_model_ready(ss.k_face_model)
+
+        # Stage 1 runs when AI mode is selected, Smart Auto sees blur/low-res, or Stage 2 face AI is enabled
+        use_ai = False if is_fast else bool(
+            (ss.k_ai or is_ultra or is_pro_ai or is_smart_ai or is_portrait_ai or use_gfp) and ml_available()
+        )
         want_deblur = False if is_fast else bool(ss.k_deblur or is_pro_ai or (is_smart_ai and info.get("sharp", 200) < 60))
         use_deblur = want_deblur and deblur_ready()
-        want_gfp = False if is_fast else bool(ss.k_gfpgan)
-        use_gfp = want_gfp and gfpgan_ready()
 
         ai_meta_box = {}
         upscaler = None
         if use_ai:
             model = ss.k_ai_model
             gfp_str = float(ss.k_gfpgan_strength) / 100.0
-            step_slot.markdown(step_badge_html(f"Loading AI model ({model})..."), unsafe_allow_html=True)
+            cf_fid = float(ss.k_codeformer_fidelity) / 100.0
+            f_model = ss.k_face_model
+            step_slot.markdown(step_badge_html(f"Stage 1: Loading AI model ({model})..."), unsafe_allow_html=True)
 
             def _prog(frac, done, total):
-                step_slot.markdown(
-                    step_badge_html(f"AI processing tile {done}/{total}", pct=frac),
-                    unsafe_allow_html=True,
-                )
+                stage_txt = f"Stage 1: Real-ESRGAN tile {done}/{total}"
+                if use_gfp and frac >= 0.99:
+                    stage_txt = f"Stage 2: Restoring faces ({f_model})..."
+                step_slot.markdown(step_badge_html(stage_txt, pct=frac), unsafe_allow_html=True)
 
             def _run_ai(bgr, sc):
                 out_bgr, meta = ml_upscale_detailed(
@@ -1101,6 +1135,8 @@ def run_enhancement(original, info, eff_scale, name, source_key):
                     model_name=model,
                     face_restore=use_gfp,
                     face_strength=gfp_str,
+                    face_model=f_model,
+                    fidelity=cf_fid,
                     deblur=use_deblur,
                     progress=_prog,
                 )
@@ -1127,12 +1163,11 @@ def run_enhancement(original, info, eff_scale, name, source_key):
             upscaler=upscaler,
         )
 
-        # Honest reporting if optional models were requested but not installed
         missing_notes = []
         if want_deblur and not deblur_ready():
             missing_notes.append("NAFNet deblur model (deblurring_nafnet_2025may.onnx) is not installed.")
-        if want_gfp and not gfpgan_ready():
-            missing_notes.append("Optional Portrait GFPGAN (GFPGANv1.4.onnx) is not installed.")
+        if want_gfp and not face_model_ready(ss.k_face_model):
+            missing_notes.append(f"Face model ({ss.k_face_model}) is not installed yet — click Download in the sidebar.")
         if (is_ultra or is_pro_ai or ss.k_ai) and not ml_available():
             missing_notes.append("ONNX Runtime is unavailable; used OpenCV engine instead.")
 
@@ -1216,7 +1251,7 @@ with tab_enhance:
                     st.markdown(analysis_card_html(info), unsafe_allow_html=True)
                     st.caption(f"Target output: **{out_w} × {out_h}px** • Mode: **{st.session_state.k_mode}**")
                     if info.get("portrait") and info.get("blurry") and not st.session_state.k_gfpgan:
-                        st.info("💡 Blurry portrait detected: turn ON **Optional Portrait GFPGAN** in the left sidebar for clearer eyes & facial details.")
+                        st.info("💡 Blurry face detected: enable **Optional Portrait GFPGAN** (or CodeFormer) in the left sidebar for Stage 2 eye & facial restoration.")
                     b1, b2 = st.columns(2)
                     with b1:
                         st.button("🎯 Use recommended settings", on_click=apply_recommended, use_container_width=True)
@@ -1238,12 +1273,23 @@ with tab_enhance:
 
                 if res.get("ai_requested"):
                     if rep["ai_used"] and ai_meta:
-                        used_parts = [f"Real-ESRGAN ({ai_meta['model_file']})"]
+                        s1 = f"Stage 1: Real-ESRGAN ({ai_meta['model_file']})"
                         if ai_meta.get("deblur_used"):
-                            used_parts.append("NAFNet Deblur")
+                            s1 += " + NAFNet Deblur"
+                        s1 += f" [Δ={ai_meta.get('stage1_pixel_diff', 0)}]"
+
                         if ai_meta.get("faces_restored", 0) > 0:
-                            used_parts.append(f"GFPGAN ({ai_meta['faces_restored']} face{'s' if ai_meta['faces_restored'] > 1 else ''})")
-                        st.info(f"**AI Processing: Completed** — Executed: {', '.join(used_parts)} in {res['secs']:.1f}s.")
+                            s2 = (
+                                f"Stage 2: {ai_meta.get('face_model')} "
+                                f"({ai_meta['faces_restored']}/{ai_meta.get('faces_detected', 0)} face restored, "
+                                f"Δ={ai_meta.get('stage2_pixel_diff', 0)})"
+                            )
+                        else:
+                            s2 = "Stage 2: Off / Not Applied"
+
+                        st.info(f"**AI Processing: Completed** ({res['secs']:.1f}s) — {s1} • {s2}")
+                        if ai_meta.get("gfpgan_note"):
+                            st.warning(ai_meta["gfpgan_note"])
                     else:
                         st.error(f"**AI Processing: Failed** — {rep.get('ai_error') or 'Model unavailable'}; OpenCV fallback used.")
 
@@ -1317,7 +1363,7 @@ with tab_about:
                 <li>Developed using Python.</li>
                 <li>Streamlit is used to build the application interface.</li>
                 <li>Pillow and OpenCV are used for image processing.</li>
-                <li>AI-based image enhancement uses pretrained models such as Real-ESRGAN, NAFNet, GFPGAN (optional), and U2-Net.</li>
+                <li>AI-based image enhancement uses pretrained models such as Real-ESRGAN, NAFNet, GFPGAN, CodeFormer, and U2-Net.</li>
                 <li>Visual Studio Code is used for development.</li>
                 <li>GitHub is used for source-code management.</li>
                 <li>Streamlit Community Cloud is used for hosting.</li>
@@ -1337,9 +1383,8 @@ with tab_about:
                 <li>Create an account or log in (with Remember Me support).</li>
                 <li>Upload an image.</li>
                 <li>Choose an enhancement mode or open Pro Studio.</li>
-                <li>Adjust manual tools, Background Blur, Background Remover, or AI Ultra Restore.</li>
-                <li>Preview the result.</li>
-                <li>Compare original and enhanced images up to 400%.</li>
+                <li>Enable Optional Portrait GFPGAN / CodeFormer for blurry portraits.</li>
+                <li>Preview the result and compare before/after up to 400%.</li>
                 <li>Download the final PNG, JPEG, or WEBP image.</li>
               </ol>
             </div>
@@ -1353,9 +1398,9 @@ with tab_about:
         <div class="nx-tech-grid">
           <div class="nx-tech"><b>🐍 Python</b><small>Core application architecture, data processing, and AI orchestration.</small></div>
           <div class="nx-tech"><b>🎈 Streamlit</b><small>Interactive web UI, responsive workspace, and Streamlit Community Cloud hosting.</small></div>
-          <div class="nx-tech"><b>👁️ OpenCV & NumPy</b><small>Real-time color, sharpness, blur, denoising, face detection, and image analysis.</small></div>
+          <div class="nx-tech"><b>👁️ OpenCV & NumPy</b><small>YuNet 5-point face alignment, sharpness, blur, denoising, and pixel analysis.</small></div>
           <div class="nx-tech"><b>🖼️ Pillow (PIL)</b><small>EXIF orientation handling, transparent RGBA PNG support, and high-res export.</small></div>
-          <div class="nx-tech"><b>🤖 ONNX Runtime AI</b><small>Real-ESRGAN super-resolution, NAFNet deblurring, U2-Net segmentation, and optional GFPGAN.</small></div>
+          <div class="nx-tech"><b>🤖 ONNX Runtime AI</b><small>Real-ESRGAN, NAFNet deblurring, GFPGAN / CodeFormer face AI, and U2-Net segmentation.</small></div>
           <div class="nx-tech"><b>🗄️ SQLite & bcrypt</b><small>Secure password hashing, Remember Me token sessions, login history, and 48h cleanup.</small></div>
         </div>
         """,

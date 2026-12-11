@@ -1,12 +1,15 @@
 """
 NEXORA Smart Image Lab - ml_engine.py
-Genuine CPU/GPU ONNX Runtime AI engines (speed- & Remini-quality optimized):
-  1. Super-Resolution: Real-ESRGAN (realesr-general-x4v3.onnx ~5 MB, RealESRGAN_x4plus.onnx ~70 MB)
-  2. AI Deblurring:    NAFNet REDS-64 (deblurring_nafnet_2025may.onnx ~91.7 MB, OpenCV Zoo)
-  3. Face Restoration: Optional GFPGAN (GFPGANv1.4.onnx ~340 MB) with adjustable strength
+True Two-Stage ONNX Runtime AI Restoration Pipeline (CPU & 8 GB RAM optimized):
+  Stage 1 (General Restoration): Optional NAFNet AI Deblurring -> Real-ESRGAN Super-Resolution
+  Stage 2 (Face Restoration):    YuNet 5-Point Landmark Alignment -> GFPGAN v1.4 or CodeFormer -> Inverse Warp Blend
 
-Memory-safe for Intel Core i5-7300U (8 GB RAM) & Streamlit Community Cloud:
-- Caches lightweight models and keeps at most 1 heavy (>30 MB) ONNX session in RAM.
+Models (cached in models/, max 1 heavy >30 MB session in RAM at once):
+  - face_detection_yunet_2023mar.onnx (~0.23 MB, auto-downloads when face restore runs)
+  - realesr-general-x4v3.onnx (~5 MB) / RealESRGAN_x4plus.onnx (~67 MB)
+  - deblurring_nafnet_2025may.onnx (~92 MB, optional)
+  - GFPGANv1.4.onnx (~340 MB, optional)
+  - codeformer.onnx (~377 MB, optional with adjustable fidelity)
 """
 from collections import OrderedDict
 import gc
@@ -27,7 +30,7 @@ import config
 
 HF = "https://huggingface.co/"
 
-# 1. Super-Resolution Models (Real-ESRGAN ONNX)
+# 1. Stage 1 Super-Resolution Models (Real-ESRGAN ONNX)
 MODELS = {
     "Fast (recommended for laptops)": {
         "file": "realesr-general-x4v3.onnx",
@@ -57,7 +60,7 @@ MODELS = {
 }
 DEFAULT_MODEL = "Fast (recommended for laptops)"
 
-# 2. Genuine AI Deblurring Model (NAFNet INT8 ONNX from OpenCV Model Zoo)
+# 2. Optional AI Deblurring Model (NAFNet ONNX)
 DEBLUR_MODEL = {
     "file": "deblurring_nafnet_2025may.onnx",
     "urls": [
@@ -71,7 +74,18 @@ DEBLUR_MODEL = {
     "heavy": True,
 }
 
-# 3. Optional Selective Face Restoration Model (GFPGAN v1.4 ONNX)
+# 3. Tiny 5-Point Face Landmark Detector (YuNet ONNX, ~233 KB)
+YUNET_MODEL = {
+    "file": "face_detection_yunet_2023mar.onnx",
+    "urls": [
+        HF + "opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+        HF + "pollen-robotics/face_detection_yunet_2023mar/resolve/main/face_detection_yunet_2023mar.onnx",
+    ],
+    "min_mb": 0.15,
+    "size_mb": 0.23,
+}
+
+# 4. Stage 2 Optional Face Restoration Models
 GFPGAN_MODEL = {
     "file": "GFPGANv1.4.onnx",
     "urls": [
@@ -83,9 +97,34 @@ GFPGAN_MODEL = {
     "heavy": True,
 }
 
+CODEFORMER_MODEL = {
+    "file": "codeformer.onnx",
+    "urls": [
+        HF + "facefusion/models-3.0.0/resolve/main/codeformer.onnx",
+        "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/codeformer.onnx",
+    ],
+    "min_mb": 250.0,
+    "size_mb": 377,
+    "heavy": True,
+}
+
+FACE_MODELS = ["GFPGAN v1.4", "CodeFormer (Identity Fidelity)"]
+
+# Standard 5-point FFHQ 512x512 alignment template (rEye, lEye, nose, rMouth, lMouth)
+_FFHQ_512 = np.array(
+    [
+        [192.98138, 239.94708],
+        [318.90277, 240.19360],
+        [256.63416, 314.01935],
+        [201.26117, 371.41043],
+        [313.08905, 371.15118],
+    ],
+    dtype=np.float32,
+)
+
 SCALE = 4
-AI_BLEND = 0.92      # Crisp AI reconstruction anchored with 8% natural detail
-FACE_BLEND = 0.65    # Default identity-preserving GFPGAN blend when enabled
+AI_BLEND = 0.96
+FACE_BLEND = 0.72
 INSTALL_HINT = "ONNX Runtime is not installed. Run: python -m pip install onnxruntime"
 
 _lock = threading.RLock()
@@ -105,8 +144,16 @@ def _deblur_path():
     return config.MODELS_DIR / DEBLUR_MODEL["file"]
 
 
+def _yunet_path():
+    return config.MODELS_DIR / YUNET_MODEL["file"]
+
+
 def _gfpgan_path():
     return config.MODELS_DIR / GFPGAN_MODEL["file"]
+
+
+def _codeformer_path():
+    return config.MODELS_DIR / CODEFORMER_MODEL["file"]
 
 
 def _available_providers():
@@ -157,6 +204,20 @@ def gfpgan_ready() -> bool:
         return False
 
 
+def codeformer_ready() -> bool:
+    path = _codeformer_path()
+    try:
+        return path.exists() and path.stat().st_size >= CODEFORMER_MODEL["min_mb"] * 1024 * 1024
+    except OSError:
+        return False
+
+
+def face_model_ready(face_model: str = "GFPGAN v1.4") -> bool:
+    if "CodeFormer" in (face_model or ""):
+        return codeformer_ready()
+    return gfpgan_ready()
+
+
 def is_model_loaded(model_name=None) -> bool:
     key = str(_model_path(model_name))
     with _lock:
@@ -198,6 +259,7 @@ def ai_status(model_name=None) -> dict:
         "restoration_state": restoration_state,
         "deblur_ready": deblur_ready(),
         "gfpgan_ready": gfpgan_ready(),
+        "codeformer_ready": codeformer_ready(),
         "error": error,
         "note": note,
         "model": _info(model_name)["file"],
@@ -208,7 +270,6 @@ def ai_status(model_name=None) -> dict:
 
 
 def preload_check(model_name=None) -> tuple:
-    """Safely verify that the ONNX model file loads into InferenceSession."""
     try:
         _get_session(model_name)
         return True, "AI Model: Loaded"
@@ -228,7 +289,7 @@ def _download_file(urls, dest, min_mb, progress=None, label="AI model"):
     for url in urls:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "NEXORA-Smart-Image-Lab"})
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=180) as resp:
                 total = int(resp.headers.get("Content-Length") or 0)
                 done = 0
                 with open(tmp, "wb") as f:
@@ -283,6 +344,15 @@ def download_deblur_model(progress=None):
     )
 
 
+def download_yunet_model(progress=None):
+    dest = _yunet_path()
+    if dest.exists() and dest.stat().st_size >= YUNET_MODEL["min_mb"] * 1024 * 1024:
+        return dest
+    return _download_file(
+        YUNET_MODEL["urls"], dest, YUNET_MODEL["min_mb"], progress=progress, label=YUNET_MODEL["file"]
+    )
+
+
 def download_gfpgan_model(progress=None):
     dest = _gfpgan_path()
     if gfpgan_ready():
@@ -290,6 +360,21 @@ def download_gfpgan_model(progress=None):
     return _download_file(
         GFPGAN_MODEL["urls"], dest, GFPGAN_MODEL["min_mb"], progress=progress, label=GFPGAN_MODEL["file"]
     )
+
+
+def download_codeformer_model(progress=None):
+    dest = _codeformer_path()
+    if codeformer_ready():
+        return dest
+    return _download_file(
+        CODEFORMER_MODEL["urls"], dest, CODEFORMER_MODEL["min_mb"], progress=progress, label=CODEFORMER_MODEL["file"]
+    )
+
+
+def download_face_model(face_model: str = "GFPGAN v1.4", progress=None):
+    if "CodeFormer" in (face_model or ""):
+        return download_codeformer_model(progress=progress)
+    return download_gfpgan_model(progress=progress)
 
 
 # ----------------------------------------------------------------------
@@ -342,21 +427,22 @@ def _get_deblur_session():
     path = _deblur_path()
     if not deblur_ready():
         raise FileNotFoundError(
-            f"NAFNet deblurring model ({DEBLUR_MODEL['file']}) is missing from {config.MODELS_DIR}. "
-            "Download it via the sidebar button or `python ml_engine.py --deblur`."
+            f"NAFNet model ({DEBLUR_MODEL['file']}) is missing from {config.MODELS_DIR}."
         )
     return _get_cached_session(str(path), heavy=True)
 
 
-def _get_gfpgan_session():
+def _get_face_session(face_model: str = "GFPGAN v1.4"):
     if not ml_available():
         raise RuntimeError(INSTALL_HINT)
-    path = _gfpgan_path()
-    if not gfpgan_ready():
-        raise FileNotFoundError(
-            f"Optional GFPGAN model ({GFPGAN_MODEL['file']}) is missing from {config.MODELS_DIR}. "
-            "Download it via the sidebar button or `python ml_engine.py --gfpgan`."
-        )
+    if "CodeFormer" in (face_model or ""):
+        path = _codeformer_path()
+        if not codeformer_ready():
+            raise FileNotFoundError(f"CodeFormer model ({CODEFORMER_MODEL['file']}) is missing from {config.MODELS_DIR}.")
+    else:
+        path = _gfpgan_path()
+        if not gfpgan_ready():
+            raise FileNotFoundError(f"GFPGAN model ({GFPGAN_MODEL['file']}) is missing from {config.MODELS_DIR}.")
     return _get_cached_session(str(path), heavy=True)
 
 
@@ -496,98 +582,154 @@ def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
 
 
 # ----------------------------------------------------------------------
-# Optional Selective GFPGAN Portrait Restoration (Identity-Preserving)
+# Stage 2: YuNet 5-Point Landmark Alignment + GFPGAN / CodeFormer
 # ----------------------------------------------------------------------
-def _detect_faces_for_gfpgan(bgr):
+def _detect_faces_with_landmarks(bgr):
+    """
+    Detect faces & 5 facial landmarks [rEye, lEye, nose, rMouth, lMouth] using
+    YuNet ONNX (~233 KB, works with caps, shadows, and tilted faces).
+    Falls back to multi-cascade Haar bounding boxes if YuNet cannot be fetched.
+    Returns list of (bbox_xywh, landmarks_5x2_or_None).
+    """
     H, W = bgr.shape[:2]
     r = 900.0 / max(H, W)
     small = cv2.resize(bgr, None, fx=r, fy=r, interpolation=cv2.INTER_AREA) if r < 1 else bgr
     r = min(r, 1.0)
-    gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
-    min_sz = (max(36, int(small.shape[1] * 0.055)),) * 2
+    sh, sw = small.shape[:2]
 
-    cascades = (
-        "haarcascade_frontalface_default.xml",
-        "haarcascade_frontalface_alt2.xml",
-        "haarcascade_frontalface_alt.xml",
-    )
+    try:
+        yunet_path = download_yunet_model()
+        detector = cv2.FaceDetectorYN.create(str(yunet_path), "", (sw, sh), 0.45, 0.30, 5000)
+        detector.setInputSize((sw, sh))
+        _, raw_faces = detector.detect(small)
+        if raw_faces is not None and len(raw_faces) > 0:
+            results = []
+            for row in raw_faces:
+                bx, by, bw, bh = [float(v) / r for v in row[0:4]]
+                pts = row[4:14].reshape(5, 2).astype(np.float32) / float(r)
+                # Ensure viewer-left eye precedes viewer-right eye
+                if pts[0, 0] > pts[1, 0]:
+                    pts[[0, 1]] = pts[[1, 0]]
+                    pts[[3, 4]] = pts[[4, 3]]
+                results.append(((int(bx), int(by), int(bw), int(bh)), pts))
+            return results
+    except Exception:
+        pass
+
+    # Fallback: multi-cascade Haar without landmarks
+    gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+    min_sz = (max(36, int(sw * 0.05)),) * 2
     for neighbors in (4, 2):
-        for cname in cascades:
-            cpath = cv2.data.haarcascades + cname
-            cascade = cv2.CascadeClassifier(cpath)
+        for cname in (
+            "haarcascade_frontalface_default.xml",
+            "haarcascade_frontalface_alt2.xml",
+            "haarcascade_frontalface_alt.xml",
+        ):
+            cascade = cv2.CascadeClassifier(cv2.data.haarcascades + cname)
             if cascade.empty():
                 continue
-            found = cascade.detectMultiScale(
-                gray,
-                scaleFactor=1.08 if neighbors == 2 else 1.1,
-                minNeighbors=neighbors,
-                minSize=min_sz,
-            )
+            found = cascade.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=neighbors, minSize=min_sz)
             if len(found) > 0:
                 return [
-                    (int(fx / r), int(fy / r), int(fw / r), int(fh / r))
+                    ((int(fx / r), int(fy / r), int(fw / r), int(fh / r)), None)
                     for (fx, fy, fw, fh) in found
                 ]
     return []
 
 
-def _restore_faces_gfpgan(bgr, blend_strength=FACE_BLEND):
-    faces = _detect_faces_for_gfpgan(bgr)
-    if not faces:
-        return bgr, 0
+def _restore_faces_stage2(bgr, face_model="GFPGAN v1.4", blend_strength=FACE_BLEND, fidelity=0.70):
+    """
+    Stage 2 Face Restoration:
+      1) Detect faces & 5-point landmarks via YuNet
+      2) Affine-align each face to FFHQ 512x512 template
+      3) Run GFPGAN v1.4 or CodeFormer ONNX
+      4) Inverse-warp back and blend strictly inside a feathered face mask
+    """
+    detections = _detect_faces_with_landmarks(bgr)
+    if not detections:
+        return bgr, 0, 0
 
     H, W = bgr.shape[:2]
-    session = _get_gfpgan_session()
-    inp_name = session.get_inputs()[0].name
+    session = _get_face_session(face_model)
+    inputs = session.get_inputs()
+    inp_name = inputs[0].name
     out_name = session.get_outputs()[0].name
 
-    blend_cap = float(np.clip(blend_strength, 0.15, 0.82))
+    blend_cap = float(np.clip(blend_strength, 0.20, 0.90))
     out_img = bgr.copy()
     restored_count = 0
 
-    for (x, y, w, h) in faces:
-        pad = int(0.38 * max(w, h))
-        x0, y0 = max(0, x - pad), max(0, y - pad)
-        x1, y1 = min(W, x + w + pad), min(H, y + h + pad)
-        roi = out_img[y0:y1, x0:x1]
-        if roi.size == 0 or roi.shape[0] < 32 or roi.shape[1] < 32:
-            continue
+    # Pre-build smooth 512x512 border-safe mask (zero square edges)
+    mask_512 = np.zeros((512, 512), dtype=np.float32)
+    mask_512[26:486, 26:486] = blend_cap
+    mask_512 = cv2.GaussianBlur(mask_512, (41, 41), 0)
 
-        roi_512 = cv2.resize(cv2.cvtColor(roi, cv2.COLOR_BGR2RGB), (512, 512), interpolation=cv2.INTER_CUBIC)
-        tensor = (roi_512.astype(np.float32) / 255.0 - 0.5) / 0.5
-        tensor = np.transpose(tensor, (2, 0, 1))[None, ...]
+    for (x, y, w, h), landmarks in detections:
+        if landmarks is not None:
+            M, _ = cv2.estimateAffinePartial2D(landmarks, _FFHQ_512, method=cv2.LMEDS)
+            if M is not None:
+                aligned_bgr = cv2.warpAffine(
+                    out_img, M, (512, 512), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101
+                )
+            else:
+                landmarks = None
 
-        pred = session.run([out_name], {inp_name: tensor})[0]
+        if landmarks is None:
+            pad = int(0.38 * max(w, h))
+            x0, y0 = max(0, x - pad), max(0, y - pad)
+            x1, y1 = min(W, x + w + pad), min(H, y + h + pad)
+            roi = out_img[y0:y1, x0:x1]
+            if roi.size == 0 or roi.shape[0] < 32 or roi.shape[1] < 32:
+                continue
+            aligned_bgr = cv2.resize(roi, (512, 512), interpolation=cv2.INTER_CUBIC)
+
+        rgb = cv2.cvtColor(aligned_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        tensor = ((rgb - 0.5) / 0.5).transpose(2, 0, 1)[None, ...].astype(np.float32)
+
+        feed = {inp_name: tensor}
+        if len(inputs) > 1:
+            w_meta = inputs[1]
+            w_dtype = np.float64 if "double" in w_meta.type else np.float32
+            w_val = float(np.clip(fidelity, 0.0, 1.0))
+            feed[w_meta.name] = (
+                np.array([w_val], dtype=w_dtype) if len(w_meta.shape) == 1 else np.array(w_val, dtype=w_dtype)
+            )
+
+        pred = session.run([out_name], feed)[0]
         pred = np.transpose(pred[0], (1, 2, 0))
+        pred = np.nan_to_num(pred, nan=0.0, posinf=1.0, neginf=-1.0)
         pred = np.clip((pred + 1.0) * 0.5, 0.0, 1.0)
         pred_bgr = cv2.cvtColor((pred * 255.0).round().astype(np.uint8), cv2.COLOR_RGB2BGR)
-        pred_roi = cv2.resize(pred_bgr, (roi.shape[1], roi.shape[0]), interpolation=cv2.INTER_LANCZOS4)
 
-        mask = np.zeros(roi.shape[:2], dtype=np.float32)
-        cv2.ellipse(
-            mask,
-            (roi.shape[1] // 2, roi.shape[0] // 2),
-            (max(1, int(roi.shape[1] * 0.42)), max(1, int(roi.shape[0] * 0.46))),
-            0,
-            0,
-            360,
-            blend_cap,
-            -1,
-        )
-        k = max(5, (int(0.20 * max(roi.shape[:2])) | 1))
-        mask = cv2.GaussianBlur(mask, (k, k), 0)[:, :, None]
+        if landmarks is not None and M is not None:
+            M_inv = cv2.invertAffineTransform(M)
+            warped_face = cv2.warpAffine(pred_bgr, M_inv, (W, H), flags=cv2.INTER_LANCZOS4)
+            warped_mask = cv2.warpAffine(mask_512, M_inv, (W, H), flags=cv2.INTER_LINEAR)[:, :, None]
+            blended = out_img.astype(np.float32) * (1.0 - warped_mask) + warped_face.astype(np.float32) * warped_mask
+            out_img = np.clip(blended, 0, 255).astype(np.uint8)
+        else:
+            pred_roi = cv2.resize(pred_bgr, (roi.shape[1], roi.shape[0]), interpolation=cv2.INTER_LANCZOS4)
+            em = np.zeros(roi.shape[:2], dtype=np.float32)
+            cv2.ellipse(
+                em,
+                (roi.shape[1] // 2, roi.shape[0] // 2),
+                (max(1, int(roi.shape[1] * 0.42)), max(1, int(roi.shape[0] * 0.46))),
+                0, 0, 360, blend_cap, -1,
+            )
+            k = max(5, (int(0.20 * max(roi.shape[:2])) | 1))
+            em = cv2.GaussianBlur(em, (k, k), 0)[:, :, None]
+            blended = roi.astype(np.float32) * (1.0 - em) + pred_roi.astype(np.float32) * em
+            out_img[y0:y1, x0:x1] = np.clip(blended, 0, 255).astype(np.uint8)
 
-        blended = roi.astype(np.float32) * (1.0 - mask) + pred_roi.astype(np.float32) * mask
-        out_img[y0:y1, x0:x1] = np.clip(blended, 0, 255).astype(np.uint8)
         restored_count += 1
 
     del session
     gc.collect()
-    return out_img, restored_count
+    return out_img, len(detections), restored_count
 
 
 # ----------------------------------------------------------------------
-# Unified Public AI Restoration Pipeline
+# Unified Two-Stage Public AI Restoration Pipeline
 # ----------------------------------------------------------------------
 def ml_upscale_detailed(
     bgr,
@@ -595,10 +737,17 @@ def ml_upscale_detailed(
     model_name=None,
     face_restore=False,
     face_strength=FACE_BLEND,
+    face_model="GFPGAN v1.4",
+    fidelity=0.70,
     deblur=False,
     progress=None,
     cancel_check=None,
 ):
+    """
+    Stage 1: Optional NAFNet Deblur -> Real-ESRGAN Super-Resolution
+    Stage 2: Optional YuNet 5-Point Aligned GFPGAN / CodeFormer Face Restoration
+    Returns (enhanced_bgr, metadata_dict).
+    """
     if not isinstance(bgr, np.ndarray) or bgr.ndim != 3 or bgr.shape[2] != 3 or bgr.size == 0:
         raise ValueError("Expected a valid BGR image.")
 
@@ -651,16 +800,31 @@ def ml_upscale_detailed(
     base = work if target == (w, h) else cv2.resize(work, target, interpolation=cv2.INTER_LANCZOS4)
     out = np.ascontiguousarray(cv2.addWeighted(ai, AI_BLEND, base, 1.0 - AI_BLEND, 0))
 
+    # Measure Stage 1 pixel change against resized base
+    stage1_diff = float(np.mean(np.abs(out.astype(np.float32) - base.astype(np.float32))))
+
+    faces_detected = 0
     faces_restored = 0
-    gfpgan_note = None
+    face_note = None
+    face_diff = 0.0
     if face_restore:
-        if gfpgan_ready():
-            out, faces_restored = _restore_faces_gfpgan(out, blend_strength=face_strength)
-        else:
-            gfpgan_note = (
-                f"Optional GFPGAN model ({GFPGAN_MODEL['file']}) is not installed in models/; "
-                "Real-ESRGAN completed without GFPGAN."
+        if face_model_ready(face_model):
+            pre_face = out
+            out, faces_detected, faces_restored = _restore_faces_stage2(
+                out,
+                face_model=face_model,
+                blend_strength=face_strength,
+                fidelity=fidelity,
             )
+            if faces_restored > 0:
+                face_diff = float(np.mean(np.abs(out.astype(np.float32) - pre_face.astype(np.float32))))
+            elif faces_detected == 0:
+                face_note = "No clear face detected for Stage 2 face restoration; Stage 1 Real-ESRGAN applied."
+        else:
+            fname = CODEFORMER_MODEL["file"] if "CodeFormer" in (face_model or "") else GFPGAN_MODEL["file"]
+            face_note = f"Face restoration model ({fname}) is not installed in models/; Stage 1 completed without Stage 2."
+
+    total_diff = float(np.mean(np.abs(out.astype(np.float32) - base.astype(np.float32))))
 
     del restored, ai, base, work
     gc.collect()
@@ -670,11 +834,16 @@ def ml_upscale_detailed(
         "model_file": info["file"],
         "deblur_used": deblur_used,
         "deblur_note": deblur_note,
+        "face_model": face_model if faces_restored > 0 else None,
+        "faces_detected": faces_detected,
+        "faces_restored": faces_restored,
+        "gfpgan_note": face_note,
+        "stage1_pixel_diff": round(stage1_diff, 2),
+        "stage2_pixel_diff": round(face_diff, 2),
+        "total_pixel_diff": round(total_diff, 2),
         "orig_size": (w, h),
         "output_size": (out.shape[1], out.shape[0]),
         "elapsed": time.time() - t0,
-        "faces_restored": faces_restored,
-        "gfpgan_note": gfpgan_note,
     }
     return out, meta
 
@@ -691,6 +860,9 @@ if __name__ == "__main__":
     if not ml_available():
         print(INSTALL_HINT)
         sys.exit(1)
+
+    print("Downloading YuNet face detector (~0.23 MB)...")
+    print("Ready:", download_yunet_model())
 
     print("Downloading default Real-ESRGAN model:", DEFAULT_MODEL)
     p = download_model(DEFAULT_MODEL, progress=lambda f: print(f"  {f * 100:5.1f}%", end="\r"))
@@ -712,3 +884,8 @@ if __name__ == "__main__":
         print("Downloading optional GFPGANv1.4.onnx (~340 MB)...")
         gp = download_gfpgan_model(progress=lambda f: print(f"  {f * 100:5.1f}%", end="\r"))
         print("\nGFPGAN ready:", gp)
+
+    if "--codeformer" in sys.argv:
+        print("Downloading optional codeformer.onnx (~377 MB)...")
+        cp = download_codeformer_model(progress=lambda f: print(f"  {f * 100:5.1f}%", end="\r"))
+        print("\nCodeFormer ready:", cp)
