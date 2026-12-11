@@ -6,6 +6,7 @@ Run locally with:  python -m streamlit run app.py
 import base64
 import gc
 import io
+import json
 import time
 import uuid
 from datetime import datetime
@@ -20,7 +21,7 @@ import config
 import database
 import edit_studio
 import theme
-from enhancement_engine import analyze_image, enhance_image
+from enhancement_engine import analyze_image, enhance_image, smart_ai_needed
 
 # Real AI engines: Real-ESRGAN ONNX + NAFNet Deblur ONNX + Optional Portrait GFPGAN ONNX
 try:
@@ -32,8 +33,10 @@ try:
         download_deblur_model,
         download_gfpgan_model,
         gfpgan_ready,
+        is_model_loaded,
         ml_available,
         ml_upscale_detailed,
+        preload_check,
     )
     AI_IMPORT_ERROR = None
 except Exception as e:
@@ -50,6 +53,12 @@ except Exception as e:
     def gfpgan_ready():
         return False
 
+    def is_model_loaded(model_name=None):
+        return False
+
+    def preload_check(model_name=None):
+        return False, f"AI Model: Not Available ({AI_IMPORT_ERROR})"
+
     def download_deblur_model(progress=None):
         raise RuntimeError(AI_IMPORT_ERROR)
 
@@ -62,6 +71,10 @@ except Exception as e:
     def ai_status(model_name=None):
         return {
             "available": False,
+            "ready": False,
+            "loaded": False,
+            "model_state": "AI Model: Not Available",
+            "restoration_state": "AI Restoration: Unavailable",
             "error": AI_IMPORT_ERROR,
             "device": "CPU",
             "gfpgan_ready": False,
@@ -338,6 +351,7 @@ if "initialized" not in st.session_state:
     st.session_state.result = None
     st.session_state.source_key = None
     st.session_state.analysis = None
+    st.session_state.proc_sig = None
 
 DEFAULTS = {
     "k_mode": config.SMART_MODE,
@@ -352,7 +366,7 @@ DEFAULTS = {
     "k_ai_model": DEFAULT_MODEL,
     "k_deblur": False,
     "k_gfpgan": False,
-    "k_gfpgan_strength": 70,
+    "k_gfpgan_strength": 65,
 }
 for _k, _v in DEFAULTS.items():
     st.session_state.setdefault(_k, _v)
@@ -455,7 +469,7 @@ def apply_recommended():
 
 
 # ----------------------------------------------------------------------
-# Splash & Loading Overlays
+# Splash & Branded NEXORA Processing Overlay
 # ----------------------------------------------------------------------
 def build_splash_html(logo_uri):
     import random
@@ -516,6 +530,78 @@ def show_splash():
         small.thumbnail((240, 240), Image.LANCZOS)
         uri = to_data_uri(small)
     st.markdown(build_splash_html(uri), unsafe_allow_html=True)
+
+
+LOADING_TEMPLATE = """
+<style>
+#nx-load {
+  position: fixed; inset: 0; z-index: 1000001; display: flex; align-items: center; justify-content: center;
+  background: rgba(5,10,31,.90); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  font-family: 'Segoe UI', Arial, sans-serif; animation: nxLIn .25s ease both;
+}
+@keyframes nxLIn { from { opacity: 0; } to { opacity: 1; } }
+#nx-load .box {
+  text-align: center; padding: 2rem 2.2rem 2.8rem 2.2rem; border-radius: 24px; max-width: 540px; width: 92%;
+  border: 2px solid transparent;
+  background: linear-gradient(145deg, #0f1c4d, #07102b) padding-box,
+              linear-gradient(120deg, #38bdf8, #6a8bff, #a78bfa, #38bdf8) border-box;
+  background-size: 100% 100%, 300% 100%; animation: nxLBorder 5s linear infinite;
+  box-shadow: 0 0 70px rgba(56,130,255,.38);
+}
+@keyframes nxLBorder { to { background-position: 0 0, -300% 0; } }
+#nx-load .brand { font-size: .85rem; letter-spacing: .32em; color: #7dd3fc; font-weight: 700; margin-bottom: 1rem; }
+#nx-load .spin { position: relative; width: 132px; height: 132px; margin: 0 auto 1.2rem auto; display: flex; align-items: center; justify-content: center; }
+#nx-load .r { position: absolute; inset: 0; border-radius: 50%; border: 4px solid transparent; border-top-color: #38bdf8; border-right-color: #6a8bff; animation: nxLSpin 1.1s linear infinite; }
+#nx-load .r2 { inset: 11px; border-width: 3px; border-left-color: #a78bfa; border-bottom-color: #38bdf8; animation-duration: 1.8s; animation-direction: reverse; }
+@keyframes nxLSpin { to { transform: rotate(360deg); } }
+#nx-load img { width: 76px; height: 76px; border-radius: 18px; box-shadow: 0 0 26px rgba(56,130,255,.75); animation: nxLPulse 1.6s ease-in-out infinite; }
+@keyframes nxLPulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+#nx-load h2 { margin: 0; color: #fff; font-size: clamp(1.15rem, 3vw, 1.45rem); font-weight: 800; letter-spacing: .04em; }
+#nx-load .msgs { position: relative; height: 26px; margin-top: .85rem; overflow: hidden; }
+#nx-load .msgs span {
+  position: absolute; left: 0; right: 0; color: #93c5fd; font-weight: 600; font-size: .96rem;
+  opacity: 0; animation: nxLMsg 13.2s infinite;
+}
+@keyframes nxLMsg { 0% { opacity: 0; transform: translateY(8px); } 3%,14% { opacity: 1; transform: translateY(0); } 17%,100% { opacity: 0; transform: translateY(-6px); } }
+#nx-load .bar { height: 6px; border-radius: 99px; margin-top: 1.15rem; background: rgba(255,255,255,.12); overflow: hidden; }
+#nx-load .bar span { display: block; height: 100%; width: 42%; border-radius: 99px; background: linear-gradient(90deg, #38bdf8, #6a8bff, #a78bfa); animation: nxLBar 1.5s ease-in-out infinite; }
+@keyframes nxLBar { 0% { margin-left: -42%; } 100% { margin-left: 100%; } }
+</style>
+<div id="nx-load"><div class="box">
+  <div class="brand">NEXORA SMART IMAGE LAB</div>
+  <div class="spin"><div class="r"></div><div class="r r2"></div>__LOGO__</div>
+  <h2>NEXORA IS WORKING ON YOUR IMAGE...</h2>
+  <div class="msgs">
+    <span style="animation-delay:0s">Analyzing your image...</span>
+    <span style="animation-delay:2.2s">Optimizing image quality...</span>
+    <span style="animation-delay:4.4s">Recovering image details...</span>
+    <span style="animation-delay:6.6s">Enhancing sharpness and clarity...</span>
+    <span style="animation-delay:8.8s">Processing AI restoration...</span>
+    <span style="animation-delay:11.0s">Finalizing your enhanced image...</span>
+  </div>
+  <div class="bar"><span></span></div>
+</div></div>
+"""
+
+
+def loading_html():
+    logo = ""
+    if logo_img is not None:
+        small = logo_img.copy()
+        small.thumbnail((180, 180), Image.LANCZOS)
+        logo = f'<img src="{to_data_uri(small)}">'
+    return LOADING_TEMPLATE.replace("__LOGO__", logo)
+
+
+def step_badge_html(text: str, pct: float = None):
+    pct_txt = f" ({int(round(pct * 100))}%)" if pct is not None else ""
+    return (
+        '<div style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:1000005;'
+        'background:rgba(15,28,77,.96);border:1px solid rgba(56,189,248,.65);border-radius:999px;'
+        'padding:8px 20px;color:#e0f2fe;font:600 13px Segoe UI,sans-serif;'
+        'box-shadow:0 8px 28px rgba(0,0,0,.55);max-width:90vw;text-align:center;">'
+        f'⚡ {text}{pct_txt}</div>'
+    )
 
 
 # ----------------------------------------------------------------------
@@ -586,7 +672,7 @@ def result_summary_html(res):
 
 def stats_html(res):
     b, a = res["before"], res["after"]
-    engine = "Real-ESRGAN AI" if res["report"]["ai_used"] else "NEXORA Fast/HD"
+    engine = "Real-ESRGAN AI" if res["report"]["ai_used"] else "NEXORA OpenCV"
     return (
         '<div class="nx-stats">'
         f'<div class="nx-stat"><small>Original</small><b>{b.width} × {b.height}</b></div>'
@@ -792,7 +878,6 @@ input[type=range] { flex: 1; min-width: 120px; accent-color: #38bdf8; }
 
 
 def build_viewer(before: Image.Image, after: Image.Image):
-    """Build synchronized comparison viewer (capped at 2048px for snappy mobile/Cloud rendering)."""
     aw, ah = after.size
     a = after.copy()
     a.thumbnail((2048, 2048), Image.LANCZOS)
@@ -824,7 +909,7 @@ auth.require_login(logo_img)
 
 
 # ----------------------------------------------------------------------
-# Left Sidebar: Account, Modes, AI Engines & Optional Portrait GFPGAN
+# Left Sidebar: Account, Modes, Honest AI Status & Optional Portrait GFPGAN
 # ----------------------------------------------------------------------
 with st.sidebar:
     if logo_img is not None:
@@ -844,17 +929,14 @@ with st.sidebar:
         key="k_size",
         help="2x Upscaling is fast on CPU. Choose 4K Export for up to 3840px output.",
     )
-    st.toggle(
-        "Face care (natural skin & identity)",
-        key="k_face",
-        disabled=(st.session_state.k_mode == "Fast Enhancement"),
-    )
+    fast_selected = st.session_state.k_mode == "Fast Enhancement"
+    st.toggle("Face care (natural skin & identity)", key="k_face", disabled=fast_selected)
     st.slider(
         "Face light & whiteness",
         0,
         100,
         key="k_face_light",
-        disabled=(not st.session_state.k_face) or (st.session_state.k_mode == "Fast Enhancement"),
+        disabled=(not st.session_state.k_face) or fast_selected,
         help="Brightens faces and softens harsh facial contrast after enhancement.",
     )
 
@@ -863,19 +945,30 @@ with st.sidebar:
     AI_READY = ai_info.get("available", False)
 
     if AI_READY:
-        st.success(f"Real-ESRGAN Ready ({ai_info.get('device', 'CPU')})")
-        if ai_info.get("note"):
-            st.caption(ai_info["note"])
+        if ai_info.get("loaded"):
+            st.success(f"{ai_info['model_state']} • {ai_info['restoration_state']} ({ai_info.get('device', 'CPU')})")
+        elif ai_info.get("ready"):
+            st.success(f"{ai_info['restoration_state']} ({ai_info['model']}, {ai_info.get('device', 'CPU')})")
+        else:
+            st.info(f"{ai_info['model_state']} • {ai_info['restoration_state']}")
+            if ai_info.get("note"):
+                st.caption(ai_info["note"])
+        if not ai_info.get("loaded") and st.button("⚡ Verify / Preload AI Model", key="sb_preload_ai", use_container_width=True):
+            with st.spinner(f"Loading {ai_info['model']}..."):
+                ok_load, msg_load = preload_check(st.session_state.get("k_ai_model"))
+                if ok_load:
+                    st.rerun()
+                else:
+                    st.error(msg_load)
     else:
-        st.error("AI engine unavailable")
+        st.error(f"{ai_info['model_state']} • {ai_info['restoration_state']}")
         st.caption(str(ai_info.get("error", "Unknown AI error")))
 
-    fast_selected = st.session_state.k_mode == "Fast Enhancement"
     st.toggle(
         "Enable Real-ESRGAN AI",
         key="k_ai",
         disabled=(not AI_READY) or fast_selected,
-        help="Fast mode uses lightweight OpenCV only. Ultra HD & Pro AI Restoration use Real-ESRGAN automatically.",
+        help="Fast mode is OpenCV-only. Smart Auto (on blurry/low-res photos), Ultra HD & Pro AI use Real-ESRGAN.",
     )
     st.selectbox(
         "AI model",
@@ -888,10 +981,10 @@ with st.sidebar:
         "AI Deblurring (NAFNet)",
         key="k_deblur",
         disabled=(not AI_READY) or fast_selected,
-        help="Runs NAFNet ONNX deblurring before Real-ESRGAN (only when needed).",
+        help="Runs NAFNet ONNX deblurring before Real-ESRGAN when installed.",
     )
     if st.session_state.k_deblur and AI_READY and not fast_selected and not deblur_ready():
-        st.warning("NAFNet model (~92 MB) is not downloaded yet.")
+        st.warning("NAFNet model (deblurring_nafnet_2025may.onnx, ~92 MB) is missing.")
         if st.button("⬇️ Download NAFNet (~92 MB)", key="sb_dl_deblur", use_container_width=True):
             with st.spinner("Downloading NAFNet ONNX model..."):
                 try:
@@ -906,7 +999,7 @@ with st.sidebar:
         "Optional Portrait GFPGAN",
         key="k_gfpgan",
         disabled=(not AI_READY) or fast_selected,
-        help="Optional face restoration (Remini-style eye/face clarity). Disabled by default; preserves real identity.",
+        help="Optional face restoration. Disabled by default; preserves real identity.",
     )
     st.slider(
         "GFPGAN Restoration Strength",
@@ -939,7 +1032,8 @@ with st.sidebar:
 # Header & Main Navigation Tabs
 # ----------------------------------------------------------------------
 st.markdown(hero_html(), unsafe_allow_html=True)
-progress_slot = st.empty()
+overlay_slot = st.empty()
+step_slot = st.empty()
 
 tab_enhance, tab_studio, tab_about, tab_history = st.tabs(
     ["✨ Enhance", "🎨 Pro Studio", "ℹ️ About", "🕘 History"]
@@ -949,39 +1043,73 @@ tab_enhance, tab_studio, tab_about, tab_history = st.tabs(
 # ----------------------------------------------------------------------
 # TAB 1 - Enhance
 # ----------------------------------------------------------------------
-def run_enhancement(original, info, eff_scale, name):
+def _build_proc_signature(source_key, eff_scale):
     ss = st.session_state
-    pbar = progress_slot.progress(0.05, text="Preparing image...")
+    return json.dumps(
+        [
+            source_key, ss.k_mode, int(ss.k_strength), round(eff_scale, 3),
+            bool(ss.k_face), int(ss.k_face_light), int(ss.k_hl), int(ss.k_viv),
+            int(ss.k_clar), bool(ss.k_ai), ss.k_ai_model, bool(ss.k_deblur),
+            bool(ss.k_gfpgan), int(ss.k_gfpgan_strength),
+        ],
+        sort_keys=True,
+    )
+
+
+def run_enhancement(original, info, eff_scale, name, source_key):
+    ss = st.session_state
+    sig = _build_proc_signature(source_key, eff_scale)
+
+    # Reuse result instantly if image & settings are identical
+    if ss.get("result") is not None and ss.get("proc_sig") == sig:
+        return True, None
+
+    overlay_slot.markdown(loading_html(), unsafe_allow_html=True)
+    step_slot.markdown(step_badge_html("Analyzing & preparing your image..."), unsafe_allow_html=True)
+
     try:
         mode = ss.k_mode
         is_fast = mode == "Fast Enhancement"
         is_ultra = mode == "Ultra HD Enhancement"
         is_pro_ai = mode == "Professional AI Restoration"
+        is_smart_ai = (mode == config.SMART_MODE) and smart_ai_needed(info)
 
-        # Strict mode gating: Fast mode NEVER loads or runs heavy AI models
-        use_ai = False if is_fast else bool((ss.k_ai or is_ultra or is_pro_ai) and ml_available())
-        use_deblur = False if is_fast else bool((ss.k_deblur or is_pro_ai) and deblur_ready())
-        use_gfp = False if is_fast else bool(ss.k_gfpgan and gfpgan_ready())
+        # Strict mode gating: Fast mode NEVER loads or runs AI models
+        use_ai = False if is_fast else bool((ss.k_ai or is_ultra or is_pro_ai or is_smart_ai) and ml_available())
+        want_deblur = False if is_fast else bool(ss.k_deblur or is_pro_ai or (is_smart_ai and info.get("sharp", 200) < 60))
+        use_deblur = want_deblur and deblur_ready()
+        want_gfp = False if is_fast else bool(ss.k_gfpgan)
+        use_gfp = want_gfp and gfpgan_ready()
 
+        ai_meta_box = {}
         upscaler = None
         if use_ai:
             model = ss.k_ai_model
             gfp_str = float(ss.k_gfpgan_strength) / 100.0
+            step_slot.markdown(step_badge_html(f"Loading AI model ({model})..."), unsafe_allow_html=True)
 
             def _prog(frac, done, total):
-                pbar.progress(min(0.85, 0.15 + 0.70 * frac), text=f"Running AI restoration (tile {done}/{total})...")
+                step_slot.markdown(
+                    step_badge_html(f"AI processing tile {done}/{total}", pct=frac),
+                    unsafe_allow_html=True,
+                )
 
-            upscaler = lambda bgr, sc: ml_upscale_detailed(
-                bgr,
-                sc,
-                model_name=model,
-                face_restore=use_gfp,
-                face_strength=gfp_str,
-                deblur=use_deblur,
-                progress=_prog,
-            )[0]
+            def _run_ai(bgr, sc):
+                out_bgr, meta = ml_upscale_detailed(
+                    bgr,
+                    sc,
+                    model_name=model,
+                    face_restore=use_gfp,
+                    face_strength=gfp_str,
+                    deblur=use_deblur,
+                    progress=_prog,
+                )
+                ai_meta_box["meta"] = meta
+                return out_bgr
+
+            upscaler = _run_ai
         else:
-            pbar.progress(0.35, text=f"Running lightweight {mode}...")
+            step_slot.markdown(step_badge_html(f"Optimizing image ({mode})..."), unsafe_allow_html=True)
 
         t0 = time.time()
         enhanced, report = enhance_image(
@@ -993,12 +1121,22 @@ def run_enhancement(original, info, eff_scale, name):
             highlights=ss.k_hl,
             vividness=ss.k_viv,
             clarity=ss.k_clar,
-            face_glow=0 if is_fast else (info["recommended"].get("face_glow", 40) if ss.k_face else 0),
+            face_glow=0 if is_fast else (info["recommended"].get("face_glow", 45) if ss.k_face else 0),
             face_light=0 if is_fast else (ss.k_face_light if ss.k_face else 0),
             info=info,
             upscaler=upscaler,
         )
-        pbar.progress(0.90, text="Measuring quality & preparing comparison viewer...")
+
+        # Honest reporting if optional models were requested but not installed
+        missing_notes = []
+        if want_deblur and not deblur_ready():
+            missing_notes.append("NAFNet deblur model (deblurring_nafnet_2025may.onnx) is not installed.")
+        if want_gfp and not gfpgan_ready():
+            missing_notes.append("Optional Portrait GFPGAN (GFPGANv1.4.onnx) is not installed.")
+        if (is_ultra or is_pro_ai or ss.k_ai) and not ml_available():
+            missing_notes.append("ONNX Runtime is unavailable; used OpenCV engine instead.")
+
+        step_slot.markdown(step_badge_html("Finalizing comparison viewer & downloads..."), unsafe_allow_html=True)
         after_info = analyze_image(enhanced)
         save_result(name, original, enhanced, mode, eff_scale)
         viewer_html, viewer_h = build_viewer(original, enhanced)
@@ -1009,6 +1147,9 @@ def run_enhancement(original, info, eff_scale, name):
             "before": original,
             "after": enhanced,
             "report": report,
+            "ai_meta": ai_meta_box.get("meta"),
+            "ai_requested": use_ai,
+            "missing_notes": missing_notes,
             "secs": time.time() - t0,
             "name": name,
             "info": info,
@@ -1018,13 +1159,14 @@ def run_enhancement(original, info, eff_scale, name):
             "png": png_bytes,
             "jpg": jpg_bytes,
         }
-        pbar.progress(1.0, text="Done!")
+        ss.proc_sig = sig
         gc.collect()
         return True, None
     except Exception as exc:
         return False, str(exc)
     finally:
-        progress_slot.empty()
+        step_slot.empty()
+        overlay_slot.empty()
 
 
 with tab_enhance:
@@ -1038,6 +1180,7 @@ with tab_enhance:
         st.session_state.result = None
         st.session_state.source_key = None
         st.session_state.analysis = None
+        st.session_state.proc_sig = None
         st.markdown(empty_state_html(), unsafe_allow_html=True)
     elif uploaded.size > config.MAX_UPLOAD_MB * 1024 * 1024:
         st.error(f"File exceeds {config.MAX_UPLOAD_MB} MB limit.")
@@ -1047,6 +1190,7 @@ with tab_enhance:
             st.session_state.source_key = key
             st.session_state.result = None
             st.session_state.analysis = None
+            st.session_state.proc_sig = None
 
         try:
             original = load_image(uploaded)
@@ -1072,7 +1216,7 @@ with tab_enhance:
                     st.markdown(analysis_card_html(info), unsafe_allow_html=True)
                     st.caption(f"Target output: **{out_w} × {out_h}px** • Mode: **{st.session_state.k_mode}**")
                     if info.get("portrait") and info.get("blurry") and not st.session_state.k_gfpgan:
-                        st.info("💡 Blurry face detected: turn ON **Optional Portrait GFPGAN** in the left sidebar for Remini-style eye & face detail.")
+                        st.info("💡 Blurry portrait detected: turn ON **Optional Portrait GFPGAN** in the left sidebar for clearer eyes & facial details.")
                     b1, b2 = st.columns(2)
                     with b1:
                         st.button("🎯 Use recommended settings", on_click=apply_recommended, use_container_width=True)
@@ -1080,28 +1224,31 @@ with tab_enhance:
                         go = st.button("✨ Enhance Image", type="primary", use_container_width=True)
 
                 if go:
-                    ok, err = run_enhancement(original, info, eff_scale, uploaded.name)
+                    ok, err = run_enhancement(original, info, eff_scale, uploaded.name, key)
                     if ok:
-                        rep = st.session_state.result["report"]
-                        st.session_state.ai_note = rep["ai_error"] if rep["ai_error"] else None
                         st.rerun()
                     else:
                         st.error(f"Enhancement failed: {err}")
 
             res = st.session_state.result
             if res is not None:
-                st.markdown(
-                    '<div class="nx-card"><div class="nx-ok"><span class="big">✅</span><div>'
-                    '<h3 style="margin:0">Enhancement complete</h3>'
-                    f'<span style="color:#9db4de">Enhanced to {res["after"].width} × {res["after"].height}px in {res["secs"]:.1f}s. '
-                    'Drag the slider or zoom up to 400% to inspect details.</span>'
-                    '</div></div></div>',
-                    unsafe_allow_html=True,
-                )
-                if st.session_state.get("ai_note"):
-                    st.warning(f"AI note: {st.session_state.ai_note}")
-                if st.session_state.k_gfpgan and not gfpgan_ready():
-                    st.info("Optional Portrait GFPGAN was enabled, but GFPGANv1.4.onnx is not installed yet—Real-ESRGAN ran without GFPGAN.")
+                st.success("Your image has been successfully enhanced by NEXORA!")
+                rep = res["report"]
+                ai_meta = res.get("ai_meta")
+
+                if res.get("ai_requested"):
+                    if rep["ai_used"] and ai_meta:
+                        used_parts = [f"Real-ESRGAN ({ai_meta['model_file']})"]
+                        if ai_meta.get("deblur_used"):
+                            used_parts.append("NAFNet Deblur")
+                        if ai_meta.get("faces_restored", 0) > 0:
+                            used_parts.append(f"GFPGAN ({ai_meta['faces_restored']} face{'s' if ai_meta['faces_restored'] > 1 else ''})")
+                        st.info(f"**AI Processing: Completed** — Executed: {', '.join(used_parts)} in {res['secs']:.1f}s.")
+                    else:
+                        st.error(f"**AI Processing: Failed** — {rep.get('ai_error') or 'Model unavailable'}; OpenCV fallback used.")
+
+                for note in res.get("missing_notes", []):
+                    st.warning(note)
 
                 components.html(res["viewer_html"], height=res["viewer_h"])
                 st.markdown(stats_html(res), unsafe_allow_html=True)
@@ -1130,6 +1277,7 @@ with tab_enhance:
 
                 if st.button("🔄 Try other settings", use_container_width=False):
                     st.session_state.result = None
+                    st.session_state.proc_sig = None
                     st.rerun()
 
 

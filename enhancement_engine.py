@@ -1,7 +1,8 @@
 """
 NEXORA Smart Image Lab - enhancement_engine.py
-Fast, natural photo analysis + adaptive enhancement pipeline.
-Avoids harsh contrast crushing and color shifts while preserving natural skin and clothing.
+Fast, natural photo analysis + adaptive Remini-inspired enhancement pipeline.
+Ensures Fast Enhancement stays pure OpenCV-only (no heavy AI or slow NLM/face cascades),
+while Ultra HD / Professional AI / Smart Auto apply natural post-AI polish without harsh contrast.
 """
 import math
 
@@ -51,7 +52,6 @@ def _clahe(img, clip=1.2, grid=8):
 
 
 def _auto_contrast(img, low=0.5, high=99.5, strength=0.45):
-    """Gentle tonal stretch blended with original to avoid harsh dark shadows."""
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     l, a, b = cv2.split(lab)
     lo, hi = np.percentile(l, (low, high))
@@ -330,6 +330,13 @@ def _compression_artifacts(gray):
     return float(max(0.0, 0.5 * ((bh / max(ih, 0.5)) + (bv / max(iv, 0.5)))))
 
 
+def smart_ai_needed(info: dict) -> bool:
+    """True when analysis indicates genuine AI super-resolution/restoration is warranted."""
+    if not info:
+        return False
+    return bool(info.get("blurry") or info.get("low_res") or info.get("compressed"))
+
+
 def analyze_image(img):
     bgr = _pil_to_cv(img)
     h, w = bgr.shape[:2]
@@ -408,8 +415,8 @@ def analyze_image(img):
 
     sug = []
     if blurry:
-        sug.append(("🔍", "Low sharpness → Ultra HD / Pro AI + GFPGAN for portraits",
-                    f"Laplacian variance is {sharp:.0f}. Use Professional AI Restoration + Optional Portrait GFPGAN for blurry faces."))
+        sug.append(("🔍", "Low sharpness → Real-ESRGAN AI / Deblur recommended",
+                    f"Laplacian variance is {sharp:.0f}. Smart Auto / Ultra HD will restore crisp edges."))
     if noisy:
         sug.append(("🔇", "High noise → Noise reduction",
                     f"Noise sigma measured at {noise:.1f}. Grain is cleaned gently prior to detail recovery."))
@@ -440,7 +447,7 @@ def analyze_image(img):
         sug.append(("🙂", f"{who} → Identity-preserving face care",
                     "Preserves real facial structure, eyes & hair while keeping skin texture natural."))
     if low_res:
-        sug.append(("📐", "Low resolution → 2x/4x Upscaling",
+        sug.append(("📐", "Low resolution → 2x/4x AI Upscaling",
                     f"Image is {w}×{h}px ({mp:.2f} MP). 2x Upscaling or 4K improves zoom clarity."))
     else:
         sug.append(("📐", "Resolution check",
@@ -472,11 +479,11 @@ def analyze_image(img):
         "size": "2x Upscaling" if max(w, h) < 1400 else "Original Resolution",
         "faces": portrait,
         "face_glow": 48 if portrait else 0,
-        "face_light": 45 if portrait else 30,
+        "face_light": 40 if portrait else 25,
         "highlights": 25 if blown else (58 if dark else 45),
         "vividness": 60 if dull else (32 if saturation > 120 else 45),
         "clarity": int(np.clip(45 + 25 * blur_need, 45, 72)),
-        "use_ai": bool(rec_mode in ("Ultra HD Enhancement", "Professional AI Restoration")),
+        "use_ai": bool(very_blurry or blurry or compressed or low_res),
     }
 
     return {
@@ -510,16 +517,11 @@ def _upscale_classic(img, scale):
 
 
 def _finish(bgr, scale, clarity, highlights, vividness, skin=None, ai_used=False):
-    """
-    Gentle final micro-detail and natural color pass.
-    When AI models already ran, keeps clarity/contrast light so shadows and
-    neutral whites (e.g., white shirts) never turn harsh or blue.
-    """
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
     L = lab[:, :, 0].astype(np.float32)
     k = math.sqrt(max(float(scale), 1.0))
 
-    c_scale = 0.38 if ai_used else 0.72
+    c_scale = 0.45 if ai_used else 0.72
     c = (float(np.clip(clarity, 0, 100)) / 100.0) * c_scale
 
     if c > 0.01:
@@ -536,7 +538,7 @@ def _finish(bgr, scale, clarity, highlights, vividness, skin=None, ai_used=False
         L = np.minimum(np.maximum(out, lo), hi)
         del b1, b2, b3, out, lo, hi
 
-    hl = (float(np.clip(highlights, 0, 100)) / 100.0) * (0.55 if ai_used else 0.85)
+    hl = (float(np.clip(highlights, 0, 100)) / 100.0) * (0.60 if ai_used else 0.85)
     if hl > 0.01:
         t = np.clip(L / 255.0, 0.0, 1.0)
         L = L + 255.0 * hl * 0.13 * 4.0 * t * t * (1.0 - t)
@@ -544,8 +546,8 @@ def _finish(bgr, scale, clarity, highlights, vividness, skin=None, ai_used=False
     lab[:, :, 0] = np.clip(L, 0, 255).astype(np.uint8)
     res = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
-    v = (float(np.clip(vividness, 0, 100)) / 100.0) * (0.55 if ai_used else 0.85)
-    colored = _saturation(_vibrance(res, 0.55 * v), 1.0 + 0.08 * v)
+    v = (float(np.clip(vividness, 0, 100)) / 100.0) * (0.65 if ai_used else 0.85)
+    colored = _saturation(_vibrance(res, 0.58 * v), 1.0 + 0.08 * v)
     if skin is not None:
         m = (0.85 * skin)[:, :, None]
         colored = np.clip(
@@ -556,7 +558,16 @@ def _finish(bgr, scale, clarity, highlights, vividness, skin=None, ai_used=False
     return colored
 
 
-def _mode_smart(img, s, info):
+def _mode_smart(img, s, info, ai_will_run=False):
+    if ai_will_run:
+        # Avoid double-sharpening or harsh contrast before Real-ESRGAN
+        if info.get("cast"):
+            img = _gray_world(img, 0.35)
+        if info.get("dark"):
+            img = _auto_brightness(img, target=126)
+            img = _shadows_highlights(img, 0.25, 0.10)
+        return img
+
     noise_need = float(np.clip((info["noise"] - 2.0) / 6.0, 0, 1))
     img = _denoise(img, noise_need * (0.40 + 0.40 * s))
     if info["cast"]:
@@ -571,6 +582,7 @@ def _mode_smart(img, s, info):
 
 
 def _mode_fast(img, s, info=None):
+    """Lightweight OpenCV-only fast enhancement (seconds on CPU, zero AI models)."""
     need = info["blur_need"] if info else _blur_need_quick(img)
     if info and info.get("noisy"):
         img = cv2.bilateralFilter(img, 5, 22, 22)
@@ -596,7 +608,6 @@ def _mode_hd(img, s, info=None):
 
 
 def _mode_ultra_hd(img, s, info=None):
-    """Clean, natural pre-AI prep: NO harsh auto-contrast or CLAHE before Real-ESRGAN/GFPGAN."""
     if info and info.get("cast"):
         img = _gray_world(img, 0.35)
     if info and info.get("dark"):
@@ -606,7 +617,6 @@ def _mode_ultra_hd(img, s, info=None):
 
 
 def _mode_pro_ai(img, s, info=None):
-    """Clean pre-AI prep: keeps original tonal curve natural for NAFNet + Real-ESRGAN + GFPGAN."""
     if info and info.get("cast"):
         img = _gray_world(img, 0.35)
     if info and info.get("dark"):
@@ -707,7 +717,7 @@ def enhance_image(
     if is_ai_mode and mode in ("Ultra HD Enhancement", "Professional AI Restoration"):
         bgr = _MODE_FUNCTIONS[mode](bgr, s, info)
     elif mode == config.SMART_MODE:
-        bgr = _mode_smart(bgr, s, info)
+        bgr = _mode_smart(bgr, s, info, ai_will_run=is_ai_mode)
         clarity = clarity * (0.55 + 0.45 * info["blur_need"] + 0.15)
     else:
         fn = _MODE_FUNCTIONS.get(mode, _mode_hd)
@@ -716,7 +726,6 @@ def enhance_image(
     is_portrait_mode = mode in ("Portrait Enhancement", "Portrait Boost")
     faces_found = 0
 
-    # Skip pre-AI OpenCV face smoothing when AI upscaler/GFPGAN is handling restoration
     if not is_fast and not is_ai_mode and (face_fix or is_portrait_mode):
         faces = _detect_faces(bgr)
         smooth = (0.07 + 0.14 * s) if is_portrait_mode else (0.03 + 0.06 * s)
@@ -734,6 +743,12 @@ def enhance_image(
                 bgr = _upscale_classic(bgr, scale)
     elif scale > 1.001:
         bgr = _upscale_classic(bgr, scale)
+
+    # Post-AI natural tone & shadow recovery so Remini-style detail pops naturally
+    if ai_used:
+        if info.get("low_contrast"):
+            bgr = _auto_contrast(bgr, strength=0.35)
+        bgr = _shadows_highlights(bgr, 0.18 + 0.15 * s, 0.10)
 
     if is_fast:
         bgr = _finish(bgr, scale, clarity * 0.55, highlights, vividness, skin=None, ai_used=False)

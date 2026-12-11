@@ -5,9 +5,8 @@ Genuine CPU/GPU ONNX Runtime AI engines (speed- & Remini-quality optimized):
   2. AI Deblurring:    NAFNet REDS-64 (deblurring_nafnet_2025may.onnx ~91.7 MB, OpenCV Zoo)
   3. Face Restoration: Optional GFPGAN (GFPGANv1.4.onnx ~340 MB) with adjustable strength
 
-Memory-safe for 8 GB RAM laptops & Streamlit Community Cloud:
-- Caches lightweight models and evicts heavy (>30 MB) ONNX sessions automatically
-  so multiple heavy networks never pile up in RAM simultaneously.
+Memory-safe for Intel Core i5-7300U (8 GB RAM) & Streamlit Community Cloud:
+- Caches lightweight models and keeps at most 1 heavy (>30 MB) ONNX session in RAM.
 """
 from collections import OrderedDict
 import gc
@@ -37,9 +36,9 @@ MODELS = {
         ],
         "min_mb": 1.0,
         "size_mb": 5,
-        "max_side": 768,
+        "max_side": 1024,
         "tile": 256,
-        "pad": 12,
+        "pad": 16,
         "heavy": False,
     },
     "Best quality (very slow)": {
@@ -50,9 +49,9 @@ MODELS = {
         ],
         "min_mb": 50.0,
         "size_mb": 70,
-        "max_side": 512,
+        "max_side": 640,
         "tile": 192,
-        "pad": 12,
+        "pad": 16,
         "heavy": True,
     },
 }
@@ -85,7 +84,7 @@ GFPGAN_MODEL = {
 }
 
 SCALE = 4
-AI_BLEND = 0.90      # High AI clarity while keeping 10% natural original anchor
+AI_BLEND = 0.92      # Crisp AI reconstruction anchored with 8% natural detail
 FACE_BLEND = 0.65    # Default identity-preserving GFPGAN blend when enabled
 INSTALL_HINT = "ONNX Runtime is not installed. Run: python -m pip install onnxruntime"
 
@@ -124,7 +123,7 @@ def _available_providers():
 
 
 # ----------------------------------------------------------------------
-# Lightweight status checks
+# Honest Status Checks
 # ----------------------------------------------------------------------
 def ml_available() -> bool:
     try:
@@ -158,9 +157,16 @@ def gfpgan_ready() -> bool:
         return False
 
 
+def is_model_loaded(model_name=None) -> bool:
+    key = str(_model_path(model_name))
+    with _lock:
+        return key in _light_sessions or key in _heavy_sessions
+
+
 def ai_status(model_name=None) -> dict:
     available = ml_available()
     ready = model_ready(model_name)
+    loaded = is_model_loaded(model_name)
     providers = _available_providers() if available else []
     accel = "GPU + CPU" if any(p != "CPUExecutionProvider" for p in providers) else "CPU"
     note = None
@@ -168,15 +174,28 @@ def ai_status(model_name=None) -> dict:
 
     if not available:
         error = INSTALL_HINT
-    elif not ready:
+        model_state = "AI Model: Not Available"
+        restoration_state = "AI Restoration: Unavailable"
+    elif loaded:
+        model_state = "AI Model: Loaded"
+        restoration_state = "AI Restoration: Ready"
+    elif ready:
+        model_state = "AI Model: Cached on Disk (Ready)"
+        restoration_state = "AI Restoration: Ready"
+    else:
+        model_state = "AI Model: Not Downloaded Yet"
+        restoration_state = "AI Restoration: Ready (downloads on first use)"
         note = (
             f"Model '{_info(model_name)['file']}' (~{_info(model_name)['size_mb']} MB) "
-            "is not cached yet and will download once on first use."
+            "is not in models/ yet and will download once on first AI run."
         )
 
     return {
         "available": available,
         "ready": ready,
+        "loaded": loaded,
+        "model_state": model_state,
+        "restoration_state": restoration_state,
         "deblur_ready": deblur_ready(),
         "gfpgan_ready": gfpgan_ready(),
         "error": error,
@@ -186,6 +205,15 @@ def ai_status(model_name=None) -> dict:
         "providers": providers,
         "device": accel,
     }
+
+
+def preload_check(model_name=None) -> tuple:
+    """Safely verify that the ONNX model file loads into InferenceSession."""
+    try:
+        _get_session(model_name)
+        return True, "AI Model: Loaded"
+    except Exception as exc:
+        return False, f"AI Model: Not Available ({exc})"
 
 
 # ----------------------------------------------------------------------
@@ -314,8 +342,8 @@ def _get_deblur_session():
     path = _deblur_path()
     if not deblur_ready():
         raise FileNotFoundError(
-            f"NAFNet deblurring model not found at {path}. "
-            f"Download {DEBLUR_MODEL['file']} (~{DEBLUR_MODEL['size_mb']} MB) via `python ml_engine.py --deblur`."
+            f"NAFNet deblurring model ({DEBLUR_MODEL['file']}) is missing from {config.MODELS_DIR}. "
+            "Download it via the sidebar button or `python ml_engine.py --deblur`."
         )
     return _get_cached_session(str(path), heavy=True)
 
@@ -326,15 +354,14 @@ def _get_gfpgan_session():
     path = _gfpgan_path()
     if not gfpgan_ready():
         raise FileNotFoundError(
-            f"Optional GFPGAN model not found at {path}. "
-            f"Place {GFPGAN_MODEL['file']} (~{GFPGAN_MODEL['size_mb']} MB) in {config.MODELS_DIR} "
-            "or run: python ml_engine.py --gfpgan"
+            f"Optional GFPGAN model ({GFPGAN_MODEL['file']}) is missing from {config.MODELS_DIR}. "
+            "Download it via the sidebar button or `python ml_engine.py --gfpgan`."
         )
     return _get_cached_session(str(path), heavy=True)
 
 
 # ----------------------------------------------------------------------
-# Tiled NAFNet AI Deblurring (handles both fixed and dynamic ONNX shapes)
+# Tiled NAFNet AI Deblurring
 # ----------------------------------------------------------------------
 def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
     if not isinstance(bgr, np.ndarray) or bgr.ndim != 3 or bgr.shape[2] != 3 or bgr.size == 0:
@@ -344,7 +371,7 @@ def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
     inp_meta = session.get_inputs()[0]
     inp_name = inp_meta.name
     out_name = session.get_outputs()[0].name
-    inp_shape = inp_meta.shape  # e.g. [1, 3, H, W] or [1, 3, 512, 512]
+    inp_shape = inp_meta.shape
     fixed_hw = (
         isinstance(inp_shape[2], int) and isinstance(inp_shape[3], int)
         and inp_shape[2] > 0 and inp_shape[3] > 0
@@ -472,7 +499,6 @@ def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
 # Optional Selective GFPGAN Portrait Restoration (Identity-Preserving)
 # ----------------------------------------------------------------------
 def _detect_faces_for_gfpgan(bgr):
-    """Multi-cascade face detector with soft-blur fallback so blurry portraits are not missed."""
     H, W = bgr.shape[:2]
     r = 900.0 / max(H, W)
     small = cv2.resize(bgr, None, fx=r, fy=r, interpolation=cv2.INTER_AREA) if r < 1 else bgr
@@ -597,7 +623,7 @@ def ml_upscale_detailed(
             deblur_used = True
         else:
             deblur_note = (
-                f"Optional NAFNet deblur model ({DEBLUR_MODEL['file']}) not found in models/; "
+                f"Optional NAFNet deblur model ({DEBLUR_MODEL['file']}) is not installed in models/; "
                 "proceeding with Real-ESRGAN super-resolution."
             )
 
