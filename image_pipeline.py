@@ -40,9 +40,16 @@ def _bounded_copy(image: Image.Image, max_side: int) -> Image.Image:
     if max_side < 1:
         raise ValueError("Maximum image side must be at least 1 pixel.")
 
-    result = image.copy()
-    result.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-    return result
+    if max(image.size) <= max_side:
+        return image.copy()
+
+    # Resize directly from the original instead of first duplicating a huge
+    # full-resolution image in RAM.
+    return ImageOps.contain(
+        image,
+        (max_side, max_side),
+        method=Image.Resampling.LANCZOS,
+    )
 
 
 def create_preview_image(original: Image.Image) -> Image.Image:
