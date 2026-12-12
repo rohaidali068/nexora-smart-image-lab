@@ -1303,6 +1303,15 @@ with tab_enhance:
         st.session_state.proc_sig = None
         st.markdown(empty_state_html(), unsafe_allow_html=True)
     elif uploaded.size > config.MAX_UPLOAD_MB * 1024 * 1024:
+        # Do not retain a previous full-resolution result while an invalid
+        # oversized upload is selected.
+        st.session_state.upload_original = None
+        st.session_state.upload_original_key = None
+        st.session_state.result = None
+        st.session_state.source_key = None
+        st.session_state.analysis = None
+        st.session_state.proc_sig = None
+        gc.collect()
         st.error(f"File exceeds {config.MAX_UPLOAD_MB} MB limit.")
     else:
         # Hash the uploaded bytes so two different photos with the same name
