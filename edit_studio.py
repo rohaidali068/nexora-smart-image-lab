@@ -4,6 +4,7 @@ NEXORA PRO STUDIO: non-destructive manual editing + Real-ESRGAN/NAFNet AI Ultra 
 + separate Background Blur and Background Remover & Changer tools (U2-Net ONNX),
 with direct instant full-resolution Download (no 'Prepare Full Export' step).
 """
+import hashlib
 import io
 import json
 import math
@@ -483,6 +484,12 @@ def _load_json():
         st.session_state["ps_json_error"] = True
 
 
+def _uploaded_content_signature(prefix, uploaded):
+    """Identify an upload by its bytes, not only its filename and size."""
+    digest = hashlib.sha256(uploaded.getbuffer()).hexdigest()
+    return f"{prefix}:{uploaded.name}:{uploaded.size}:{digest}"
+
+
 def _set_source(img, name, sig):
     ss = st.session_state
     rgb_img = img.convert("RGB")
@@ -833,7 +840,7 @@ def _studio(viewer_builder=None):
                             elif bg_choice == "Custom Uploaded Image":
                                 cbg = st.file_uploader("Upload replacement background image", type=None, key="ps_bg_upload")
                                 if cbg is not None:
-                                    csig = f"{cbg.name}:{cbg.size}"
+                                    csig = _uploaded_content_signature("bg", cbg)
                                     if csig != ss.get("ps_bg_custom_sig"):
                                         try:
                                             bg_im = ImageOps.exif_transpose(Image.open(cbg)).convert("RGB")
@@ -989,7 +996,7 @@ def render(viewer_builder=None, load_image=None, enhanced_result=None):
             if ss.get("ps_src_id"):
                 _clear_source()
         else:
-            sig = f"up:{up.name}:{up.size}"
+            sig = _uploaded_content_signature("up", up)
             if sig != ss.get("ps_src_id"):
                 try:
                     img = load_image(up) if load_image else Image.open(up).convert("RGB")
