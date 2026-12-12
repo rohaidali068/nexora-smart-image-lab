@@ -14,7 +14,9 @@ import config
 
 
 def _pil_to_cv(img: Image.Image) -> np.ndarray:
-    return np.array(img.convert("RGB"))[:, :, ::-1].copy()
+    """Convert PIL RGB to a contiguous OpenCV BGR array with one output allocation."""
+    rgb = np.asarray(img.convert("RGB"))
+    return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
 def _cv_to_pil(bgr: np.ndarray) -> Image.Image:
@@ -27,11 +29,37 @@ def _blend(a, b, alpha):
 
 
 def _denoise(img, s):
+    """Adaptive denoising: cap expensive NLM work on large CPU-only images."""
+    s = float(np.clip(s, 0.0, 1.0))
     if s <= 0.02:
         return img
-    h = 3 + 7.5 * s
-    big = img.shape[0] * img.shape[1] > 750_000
-    template, search = (5, 11) if big else (7, 13)
+
+    h = 3.0 + 7.5 * s
+    height, width = img.shape[:2]
+    pixels = height * width
+
+    # NLM scales poorly with image area. Process a reduced copy on large
+    # images, then blend the result back to retain original high-frequency detail.
+    if pixels > 1_200_000:
+        max_side = 1280
+        ratio = max_side / float(max(height, width))
+        small = cv2.resize(
+            img,
+            (max(1, int(round(width * ratio))), max(1, int(round(height * ratio)))),
+            interpolation=cv2.INTER_AREA,
+        )
+        denoised = cv2.fastNlMeansDenoisingColored(
+            small, None, h, h, 5, 9
+        )
+        denoised = cv2.resize(
+            denoised, (width, height), interpolation=cv2.INTER_LINEAR
+        )
+        # A restrained blend avoids waxy textures and limits the change in
+        # detail caused by downsampling before denoising.
+        amount = float(np.clip(0.30 + 0.45 * s, 0.30, 0.75))
+        return cv2.addWeighted(img, 1.0 - amount, denoised, amount, 0)
+
+    template, search = (5, 11) if pixels > 750_000 else (7, 13)
     return cv2.fastNlMeansDenoisingColored(img, None, h, h, template, search)
 
 
@@ -184,8 +212,13 @@ def _enhance_faces(img, faces, smooth=0.05, sharp=0.35):
         k = max(3, (int(0.15 * max(w, h)) | 1))
         mask = cv2.GaussianBlur(mask, (k, k), 0)[:, :, None]
 
-        blended = roi.astype(np.float32) * (1 - mask) + enhanced.astype(np.float32) * mask
-        out[y0:y1, x0:x1] = np.clip(blended, 0, 255).astype(np.uint8)
+        # OpenCV performs the weighted blend without allocating two explicit
+        # full-size float32 ROI copies.
+        blended = cv2.blendLinear(
+            roi, enhanced, 1.0 - mask[:, :, 0], mask[:, :, 0]
+        )
+        out[y0:y1, x0:x1] = blended
+        del smoothed, enhanced, mask, blended
 
     return out, len(faces)
 
@@ -225,7 +258,8 @@ def _face_glow(img, amount, faces):
             cx, cy = x + w / 2.0, y + h * 0.85
             cv2.ellipse(region, (int(cx), int(cy)), (int(w * 0.95), int(h * 1.45)),
                         0, 0, 360, 1.0, -1)
-        k = max(3, int(0.12 * max(w, h)) | 1)
+        max_face_side = max(max(fw, fh) for (_, _, fw, fh) in faces)
+        k = max(3, int(0.12 * max_face_side) | 1)
         region = cv2.GaussianBlur(region, (k, k), 0)
         mask = mask * region
         strength = 1.0
@@ -269,7 +303,8 @@ def _face_light_after(img, amount, skin=None):
                 1.0,
                 -1,
             )
-        k = max(5, int(0.14 * max(w, h)) | 1)
+        max_face_side = max(max(fw, fh) for (_, _, fw, fh) in faces)
+        k = max(5, int(0.14 * max_face_side) | 1)
         region = cv2.GaussianBlur(region, (k, k), 0)
         mask = np.clip(0.75 * (skin * region) + 0.25 * skin, 0.0, 1.0)
     else:
@@ -525,18 +560,31 @@ def _finish(bgr, scale, clarity, highlights, vividness, skin=None, ai_used=False
     c = (float(np.clip(clarity, 0, 100)) / 100.0) * c_scale
 
     if c > 0.01:
+        # Keep the same multi-scale clarity treatment, but use in-place
+        # arithmetic where possible to reduce peak temporary-array memory.
         b1 = cv2.GaussianBlur(L, (0, 0), 0.85 * k)
         b2 = cv2.GaussianBlur(L, (0, 0), 2.1 * k)
         b3 = cv2.GaussianBlur(L, (0, 0), 5.0 * k)
-        detail = (0.75 * c) * (L - b1) + (0.45 * c) * (b1 - b2) + (0.22 * c) * (b2 - b3)
+        detail = L - b1
+        detail *= 0.75 * c
+        band = b1 - b2
+        band *= 0.45 * c
+        detail += band
+        del band
+        band = b2 - b3
+        band *= 0.22 * c
+        detail += band
+        del band, b1, b2, b3
         if skin is not None:
-            detail = detail * (1.0 - 0.65 * skin)
+            detail *= (1.0 - 0.65 * skin)
         out = L + detail
         ker = np.ones((3, 3), np.uint8)
-        lo = cv2.erode(L, ker) - 6.0
-        hi = cv2.dilate(L, ker) + 6.0
+        lo = cv2.erode(L, ker)
+        lo -= 6.0
+        hi = cv2.dilate(L, ker)
+        hi += 6.0
         L = np.minimum(np.maximum(out, lo), hi)
-        del b1, b2, b3, out, lo, hi
+        del detail, out, lo, hi
 
     hl = (float(np.clip(highlights, 0, 100)) / 100.0) * (0.60 if ai_used else 0.85)
     if hl > 0.01:
@@ -585,7 +633,9 @@ def _mode_fast(img, s, info=None):
     """Lightweight OpenCV-only fast enhancement (seconds on CPU, zero AI models)."""
     need = info["blur_need"] if info else _blur_need_quick(img)
     if info and info.get("noisy"):
-        img = cv2.bilateralFilter(img, 5, 22, 22)
+        # A small bilateral pass is intentionally retained for Fast mode;
+        # no NLM, AI model, or face cascade is introduced here.
+        img = cv2.bilateralFilter(img, 3, 18, 18)
     if info and info.get("cast"):
         img = _gray_world(img, 0.35)
     img = _auto_contrast(img, strength=0.40)
