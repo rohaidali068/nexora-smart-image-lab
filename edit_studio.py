@@ -433,13 +433,25 @@ def _set_params(params):
         saved[k] = value
 
 
-def current_params():
-    state = st.session_state
+def _params_from_state(state):
+    """Read the durable parameter store, never transient widget keys."""
     saved = _saved_params(state)
-    return {
-        k: _coerce(k, state.get("ps_" + k, saved.get(k, DEFAULTS[k])))
-        for k in DEFAULTS
-    }
+    return {k: _coerce(k, saved.get(k, DEFAULTS[k])) for k in DEFAULTS}
+
+
+def _save_tool_widget_values(state, keys):
+    """Commit the currently visible tool controls before their widgets unmount."""
+    saved = _saved_params(state)
+    for key in keys:
+        widget_key = "ps_" + key
+        if widget_key in state:
+            saved[key] = _coerce(key, state[widget_key])
+
+
+def current_params():
+    # Widget keys are temporary: Streamlit may delete them when a tool panel
+    # is hidden. The saved dictionary is the single source of truth.
+    return _params_from_state(st.session_state)
 
 
 def _track_history(params):
@@ -600,7 +612,8 @@ def _render_tool_control(key):
 
 
 def _tool_modified(keys):
-    return any(st.session_state.get("ps_" + k, DEFAULTS[k]) != DEFAULTS[k] for k in keys)
+    saved = _saved_params(st.session_state)
+    return any(_coerce(k, saved.get(k, DEFAULTS[k])) != DEFAULTS[k] for k in keys)
 
 
 def _ai_scale_factor(label, w, h):
@@ -1027,8 +1040,9 @@ def _studio(viewer_builder=None):
                             type="primary",
                             use_container_width=True,
                         ):
-                            # Keep every current control value before the panel unmounts.
-                            ss["ps_saved_params"].update(current_params())
+                            # Save this tool's live widget values before Streamlit
+                            # removes its conditional widget keys on the next rerun.
+                            _save_tool_widget_values(ss, tool_keys)
                             ss["ps_active_tool"] = None
                             ss["ps_tools_menu_open"] = True
                             st.rerun()
