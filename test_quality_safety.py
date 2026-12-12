@@ -9,7 +9,13 @@ import unittest
 import numpy as np
 import cv2
 
-from edit_studio import (\n    _clear_custom_background_state,\n    _persist_param_value,\n    _saved_params,\n    _params_from_state,\n    _save_tool_widget_values,\n)
+from edit_studio import (
+    _clear_custom_background_state,
+    _persist_param_value,
+    _saved_params,
+    _params_from_state,
+    _save_tool_widget_values,
+)
 
 from ml_engine import (
     AI_BLEND,
