@@ -82,7 +82,7 @@ class RestorationCleanupRegressionTests(unittest.TestCase):
 
         with patch("ml_engine._get_session", return_value=object()), patch(
             "ml_engine._run_tiled", return_value=restored.copy()
-        ):
+        ), patch("ml_engine._detect_faces_with_landmarks", return_value=[]):
             output, metadata = ml_upscale_detailed(source, scale=1.0)
 
         self.assertEqual(output.shape, source.shape)
