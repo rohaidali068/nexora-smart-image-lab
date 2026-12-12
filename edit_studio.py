@@ -87,7 +87,19 @@ TOOLS = [
 ]
 
 PREVIEW_SIDE = 1000
+# Keep reusable full-frame arrays bounded for modest-memory laptops. Larger
+# full-resolution exports are processed normally but are not retained in cache.
+CACHE_MAX_PIXELS = 1_500_000
 FORMATS = {"PNG": ("png", "image/png"), "JPEG": ("jpg", "image/jpeg"), "WEBP": ("webp", "image/webp")}
+
+
+def _cache_small_array(cache, key, value, max_pixels=CACHE_MAX_PIXELS):
+    """Retain at most one small image/mask array; never cache large full-res data."""
+    cache.clear()
+    if isinstance(value, np.ndarray) and value.ndim >= 2:
+        if value.shape[0] * value.shape[1] <= max_pixels:
+            cache[key] = value
+    return value
 
 BG_CHOICE_OPTIONS = (
     ["Transparent (PNG)"]
@@ -168,9 +180,7 @@ def apply_adjustments(rgb, params, cache=None, cache_tag="prev"):
                 np.ascontiguousarray(out), None, strength, strength, 5 if big else 7, 11 if big else 17
             )
             if cache is not None:
-                if len(cache) > 2:
-                    cache.clear()
-                cache[key] = out
+                _cache_small_array(cache, key, out)
 
     tone_keys = (
         "exposure", "dehaze", "brightness", "gamma", "highlights", "shadows",
@@ -283,9 +293,8 @@ def _get_cached_mask(rgb_geom: np.ndarray, params: dict, feather: int, tag: str 
     if key in cache:
         return cache[key]
     mask = segmentation_engine.predict_subject_mask(rgb_geom, edge_feather=int(feather))
-    if len(cache) > 4:
-        cache.clear()
-    cache[key] = mask
+    # Full-resolution float masks are large. Keep only one bounded preview mask.
+    _cache_small_array(cache, key, mask)
     return mask
 
 
