@@ -18,6 +18,7 @@ from edit_studio import (
     _save_tool_widget_values,
     _set_param_values,
     _reset_param_values,
+    image_download_factory,
 )
 
 from ml_engine import (
@@ -380,6 +381,29 @@ class ProStudioParameterPersistenceTests(unittest.TestCase):
         self.assertEqual(params["brightness"], 40)
         self.assertEqual(params["contrast"], DEFAULTS["contrast"])
         self.assertEqual(params["sharpness"], 35)
+
+class ProStudioDeferredDownloadTests(unittest.TestCase):
+    def test_image_encoding_waits_until_download_callback_runs(self):
+        image = np.zeros((8, 10, 3), dtype=np.uint8)
+        with patch("edit_studio.encode", return_value=b"encoded") as encode_mock:
+            download = image_download_factory(image, "PNG", 90)
+            encode_mock.assert_not_called()
+
+            self.assertEqual(download(), b"encoded")
+            encode_mock.assert_called_once_with(image, "PNG", 90)
+
+    def test_deferred_download_supports_png_jpeg_and_webp(self):
+        image = np.full((8, 10, 3), 120, dtype=np.uint8)
+
+        png = image_download_factory(image, "PNG")()
+        jpeg = image_download_factory(image, "JPEG", 94)()
+        webp = image_download_factory(image, "WEBP", 90)()
+
+        self.assertTrue(png.startswith(b"\\x89PNG\\r\\n\\x1a\\n"))
+        self.assertTrue(jpeg.startswith(b"\\xff\\xd8"))
+        self.assertEqual(webp[:4], b"RIFF")
+        self.assertEqual(webp[8:12], b"WEBP")
+
 
 if __name__ == "__main__":
     unittest.main()
