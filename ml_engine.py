@@ -872,8 +872,7 @@ def ml_upscale_detailed(
     out = np.ascontiguousarray(cv2.addWeighted(ai, AI_BLEND, base, 1.0 - AI_BLEND, 0))
 
     # Measure pixel changes with OpenCV to avoid two full-size float32 copies.
-    stage1_diff = float(cv2.mean(cv2.absdiff(out, base))[:3] and
-                        np.mean(cv2.absdiff(out, base)))
+    stage1_diff = float(np.mean(cv2.absdiff(out, base)))
 
     faces_detected = 0
     faces_restored = 0
