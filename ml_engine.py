@@ -839,8 +839,17 @@ def ml_upscale_detailed(
     deblur_note = None
     if deblur:
         if deblur_ready():
-            work = ai_deblur(work, strength=0.88, progress=progress, cancel_check=cancel_check)
-            deblur_used = True
+            try:
+                work = ai_deblur(work, strength=0.82, progress=progress, cancel_check=cancel_check)
+                deblur_used = True
+            except Exception as exc:
+                # A deblur-model issue must not cancel the entire restoration.
+                # Continue with Real-ESRGAN on the original image instead.
+                work = bgr
+                deblur_note = (
+                    "NAFNet deblurring could not run; continuing with Real-ESRGAN "
+                    f"super-resolution. Details: {exc}"
+                )
         else:
             deblur_note = (
                 f"Optional NAFNet deblur model ({DEBLUR_MODEL['file']}) is not installed in models/; "
