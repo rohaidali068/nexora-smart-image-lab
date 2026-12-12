@@ -614,16 +614,38 @@ def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
 # Tiled Real-ESRGAN Super-Resolution
 # ----------------------------------------------------------------------
 def _run_tile(session, tile_bgr):
-    """Run one Real-ESRGAN tile with fewer intermediate allocations."""
+    """Run one Real-ESRGAN tile and validate its expected 4x output."""
+    if (
+        not isinstance(tile_bgr, np.ndarray)
+        or tile_bgr.ndim != 3
+        or tile_bgr.shape[2] != 3
+        or tile_bgr.size == 0
+        or tile_bgr.dtype != np.uint8
+    ):
+        raise ValueError("Real-ESRGAN tile must be a non-empty uint8 BGR image.")
+
     rgb = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2RGB)
     x = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None, ...], dtype=np.float32)
     x *= (1.0 / 255.0)
 
-    inp_name = session.get_inputs()[0].name
-    out_name = session.get_outputs()[0].name
-    result = session.run([out_name], {inp_name: x})[0]
+    try:
+        inp_name = session.get_inputs()[0].name
+        out_name = session.get_outputs()[0].name
+        result = session.run([out_name], {inp_name: x})[0]
+    finally:
+        del x, rgb
 
-    del x, rgb
+    if not isinstance(result, np.ndarray) or result.ndim != 4 or result.shape[0] != 1 or result.shape[1] != 3:
+        raise RuntimeError("Real-ESRGAN returned an unexpected output tensor shape.")
+
+    expected_h = tile_bgr.shape[0] * SCALE
+    expected_w = tile_bgr.shape[1] * SCALE
+    if result.shape[2:] != (expected_h, expected_w):
+        raise RuntimeError(
+            "Real-ESRGAN output size does not match the expected 4x tile dimensions "
+            f"(got {result.shape[3]}x{result.shape[2]}, expected {expected_w}x{expected_h})."
+        )
+
     result = result[0].transpose(1, 2, 0)
     np.nan_to_num(result, copy=False, nan=0.0, posinf=1.0, neginf=0.0)
     np.clip(result, 0.0, 1.0, out=result)
@@ -634,13 +656,30 @@ def _run_tile(session, tile_bgr):
 
 
 def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
+    """Upscale an image in bounded tiles while retaining overlap for seam control."""
+    if (
+        not isinstance(img, np.ndarray)
+        or img.ndim != 3
+        or img.shape[2] != 3
+        or img.size == 0
+        or img.dtype != np.uint8
+    ):
+        raise ValueError("Real-ESRGAN input must be a non-empty uint8 BGR image.")
+
+    tile = int(tile)
+    pad = int(pad)
+    if tile < 1:
+        raise ValueError("Real-ESRGAN tile size must be at least 1 pixel.")
+    if pad < 0:
+        raise ValueError("Real-ESRGAN tile padding cannot be negative.")
+
     h, w = img.shape[:2]
     f = SCALE
-    out = np.zeros((h * f, w * f, 3), dtype=np.uint8)
+    out = np.empty((h * f, w * f, 3), dtype=np.uint8)
 
-    ys = list(range(0, h, tile))
-    xs = list(range(0, w, tile))
-    total_tiles = max(1, len(ys) * len(xs))
+    ys = range(0, h, tile)
+    xs = range(0, w, tile)
+    total_tiles = max(1, ((h + tile - 1) // tile) * ((w + tile - 1) // tile))
     done_tiles = 0
 
     for y in ys:
@@ -651,10 +690,16 @@ def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
             y0, x0 = max(0, y - pad), max(0, x - pad)
             y1, x1 = min(h, y + tile + pad), min(w, x + tile + pad)
             piece = np.ascontiguousarray(img[y0:y1, x0:x1])
-            up = _run_tile(session, piece)
-            cy, cx = (y - y0) * f, (x - x0) * f
-            th, tw = min(tile, h - y) * f, min(tile, w - x) * f
-            out[y * f:y * f + th, x * f:x * f + tw] = up[cy:cy + th, cx:cx + tw]
+            up = None
+            try:
+                up = _run_tile(session, piece)
+                cy, cx = (y - y0) * f, (x - x0) * f
+                th, tw = min(tile, h - y) * f, min(tile, w - x) * f
+                out[y * f:y * f + th, x * f:x * f + tw] = up[cy:cy + th, cx:cx + tw]
+            finally:
+                del piece
+                if up is not None:
+                    del up
 
             done_tiles += 1
             if progress is not None:
