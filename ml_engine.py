@@ -659,8 +659,27 @@ def _run_tile(session, tile_bgr):
     return cv2.cvtColor(out, cv2.COLOR_RGB2BGR)
 
 
-def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
-    """Upscale an image in bounded tiles while retaining overlap for seam control."""
+def _adaptive_tile_size(img, preferred_tile):
+    """Choose conservative tiles for larger inputs without extra dependencies."""
+    h, w = img.shape[:2]
+    megapixels = (h * w) / 1_000_000.0
+    preferred = max(64, int(preferred_tile))
+    if megapixels >= 12:
+        return min(preferred, 96)
+    if megapixels >= 6:
+        return min(preferred, 128)
+    return preferred
+
+
+def _run_tiled(
+    session, img, tile, pad, progress=None, cancel_check=None, output_size=None
+):
+    """Run overlapping AI tiles directly into the requested output canvas.
+
+    output_size is (width, height). Omitting it retains the original 4x result.
+    The model predicts 4x per tile, but smaller outputs no longer require a
+    full 4x intermediate image.
+    """
     if (
         not isinstance(img, np.ndarray)
         or img.ndim != 3
@@ -670,7 +689,7 @@ def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
     ):
         raise ValueError("Real-ESRGAN input must be a non-empty uint8 BGR image.")
 
-    tile = int(tile)
+    tile = _adaptive_tile_size(img, tile)
     pad = int(pad)
     if tile < 1:
         raise ValueError("Real-ESRGAN tile size must be at least 1 pixel.")
@@ -678,16 +697,23 @@ def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
         raise ValueError("Real-ESRGAN tile padding cannot be negative.")
 
     h, w = img.shape[:2]
-    f = SCALE
-    out = np.empty((h * f, w * f, 3), dtype=np.uint8)
+    if output_size is None:
+        out_w, out_h = w * SCALE, h * SCALE
+    else:
+        if (
+            not isinstance(output_size, (tuple, list))
+            or len(output_size) != 2
+            or any(isinstance(v, bool) or int(v) != v or int(v) < 1 for v in output_size)
+        ):
+            raise ValueError("output_size must contain positive integer (width, height).")
+        out_w, out_h = int(output_size[0]), int(output_size[1])
 
-    ys = range(0, h, tile)
-    xs = range(0, w, tile)
+    out = np.empty((out_h, out_w, 3), dtype=np.uint8)
     total_tiles = max(1, ((h + tile - 1) // tile) * ((w + tile - 1) // tile))
     done_tiles = 0
 
-    for y in ys:
-        for x in xs:
+    for y in range(0, h, tile):
+        for x in range(0, w, tile):
             if cancel_check is not None and cancel_check():
                 raise InterruptedError("AI enhancement cancelled by user.")
 
@@ -697,9 +723,22 @@ def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
             up = None
             try:
                 up = _run_tile(session, piece)
-                cy, cx = (y - y0) * f, (x - x0) * f
-                th, tw = min(tile, h - y) * f, min(tile, w - x) * f
-                out[y * f:y * f + th, x * f:x * f + tw] = up[cy:cy + th, cx:cx + tw]
+                cy, cx = (y - y0) * SCALE, (x - x0) * SCALE
+                core_h, core_w = min(tile, h - y), min(tile, w - x)
+                core = up[cy:cy + core_h * SCALE, cx:cx + core_w * SCALE]
+
+                dx0 = int(round(x * out_w / w))
+                dx1 = int(round((x + core_w) * out_w / w))
+                dy0 = int(round(y * out_h / h))
+                dy1 = int(round((y + core_h) * out_h / h))
+                if core.shape[1] != dx1 - dx0 or core.shape[0] != dy1 - dy0:
+                    interpolation = (
+                        cv2.INTER_AREA
+                        if (dx1 - dx0) < core.shape[1] or (dy1 - dy0) < core.shape[0]
+                        else cv2.INTER_LANCZOS4
+                    )
+                    core = cv2.resize(core, (dx1 - dx0, dy1 - dy0), interpolation=interpolation)
+                out[dy0:dy1, dx0:dx1] = core
             finally:
                 del piece
                 if up is not None:
@@ -1123,23 +1162,17 @@ def ml_upscale_detailed(
         r = info["max_side"] / float(max(h, w))
         src = cv2.resize(work, (max(1, int(w * r)), max(1, int(h * r))), interpolation=cv2.INTER_AREA)
 
-    restored = _run_tiled(
+    ai = _run_tiled(
         session,
         src,
         info["tile"],
         info["pad"],
         progress=progress,
         cancel_check=cancel_check,
+        output_size=target,
     )
 
     del session, src
-    gc.collect()
-
-    interp = cv2.INTER_AREA if restored.shape[1] >= target[0] else cv2.INTER_LANCZOS4
-    ai = cv2.resize(restored, target, interpolation=interp)
-    # Release the large 4x tile canvas before allocating the source baseline
-    # and final blended image; this lowers peak memory on 8 GB laptops.
-    del restored
     gc.collect()
 
     base = work if target == (w, h) else cv2.resize(work, target, interpolation=cv2.INTER_LANCZOS4)
