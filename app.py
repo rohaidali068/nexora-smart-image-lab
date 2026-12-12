@@ -23,6 +23,11 @@ import database
 import edit_studio
 import theme
 from enhancement_engine import analyze_image, enhance_image, smart_ai_needed
+from image_pipeline import (
+    create_preview_image,
+    create_processing_image,
+    load_original_image,
+)
 
 try:
     from ml_engine import (
@@ -401,27 +406,8 @@ if st.session_state.k_face_model not in FACE_MODELS:
 
 
 def load_image(file) -> Image.Image:
-    """Decode an upload with bounded dimensions before creating the RGB working copy."""
-    try:
-        file.seek(0)
-    except Exception:
-        pass
-
-    with Image.open(file) as source:
-        fmt = (source.format or "").upper()
-        if fmt and fmt not in ("JPEG", "JPG", "PNG", "WEBP", "MPO"):
-            raise ValueError(f"Unsupported format ({fmt}). Please upload PNG, JPG, JPEG, or WEBP.")
-
-        # JPEG draft mode asks Pillow's decoder for a smaller working image where supported.
-        # The thumbnail step also happens before RGB conversion to reduce peak RAM usage.
-        try:
-            source.draft("RGB", (config.MAX_INPUT_SIDE, config.MAX_INPUT_SIDE))
-        except Exception:
-            pass
-
-        img = ImageOps.exif_transpose(source)
-        img.thumbnail((config.MAX_INPUT_SIDE, config.MAX_INPUT_SIDE), Image.Resampling.LANCZOS)
-        return img.convert("RGB")
+    """Load and retain the EXIF-corrected original at its full uploaded resolution."""
+    return load_original_image(file)
 
 
 def image_to_bytes(img: Image.Image, fmt: str = "PNG") -> bytes:
@@ -1122,7 +1108,7 @@ def _build_proc_signature(source_key, eff_scale):
     )
 
 
-def run_enhancement(original, info, eff_scale, name, source_key):
+def run_enhancement(processing_image, original, info, eff_scale, name, source_key):
     ss = st.session_state
     sig = _build_proc_signature(source_key, eff_scale)
 
@@ -1211,7 +1197,7 @@ def run_enhancement(original, info, eff_scale, name, source_key):
 
         t0 = time.time()
         enhanced, report = enhance_image(
-            original,
+            processing_image,
             mode=mode,
             strength=ss.k_strength,
             scale=eff_scale,
@@ -1302,24 +1288,31 @@ with tab_enhance:
 
         try:
             original = load_image(uploaded)
+            preview_image = create_preview_image(original)
+            processing_image = create_processing_image(original)
         except Exception as exc:
             st.error(f"Could not read this image: {exc}")
             original = None
+            preview_image = None
+            processing_image = None
 
         if original is not None:
             w, h = original.size
+            process_w, process_h = processing_image.size
             if st.session_state.analysis is None:
                 with st.spinner("Running AI Smart Image Analysis..."):
-                    st.session_state.analysis = analyze_image(original)
+                    st.session_state.analysis = analyze_image(processing_image)
             info = st.session_state.analysis
 
-            eff_scale = target_scale(st.session_state.k_size, w, h)
-            out_w, out_h = int(round(w * eff_scale)), int(round(h * eff_scale))
+            # Until Phase 6.2C adds full-resolution tiled inference, preserve the
+            # existing bounded working size while retaining the full original.
+            eff_scale = target_scale(st.session_state.k_size, process_w, process_h)
+            out_w, out_h = int(round(process_w * eff_scale)), int(round(process_h * eff_scale))
 
             if st.session_state.result is None:
                 c1, c2 = st.columns([1, 1.1], gap="large")
                 with c1:
-                    st.image(original, caption=f"Original Photo • {w} × {h}px", use_container_width=True)
+                    st.image(preview_image, caption=f"Original Photo • {w} × {h}px", use_container_width=True)
                 with c2:
                     st.markdown(analysis_card_html(info), unsafe_allow_html=True)
                     st.caption(f"Target output: **{out_w} × {out_h}px** • Mode: **{st.session_state.k_mode}**")
@@ -1332,7 +1325,7 @@ with tab_enhance:
                         go = st.button("✨ Enhance Image", type="primary", use_container_width=True)
 
                 if go:
-                    ok, err = run_enhancement(original, info, eff_scale, uploaded.name, key)
+                    ok, err = run_enhancement(processing_image, original, info, eff_scale, uploaded.name, key)
                     if ok:
                         st.rerun()
                     else:
