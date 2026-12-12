@@ -7,6 +7,7 @@ These tests do not download models or claim to verify facial identity.
 import unittest
 
 import numpy as np
+import cv2
 
 from ml_engine import (
     AI_BLEND,
@@ -141,6 +142,59 @@ class FaceRegionProtectionTests(unittest.TestCase):
             _blend_ai_with_source(
                 ai, base, face_mask=np.zeros((4, 4), dtype=np.uint8)
             )
+
+
+class AdaptiveTiledInferenceTests(unittest.TestCase):
+    def setUp(self):
+        from ml_engine import _adaptive_tile_size, _run_tiled
+        self._adaptive_tile_size = _adaptive_tile_size
+        self._run_tiled = _run_tiled
+
+    def test_adaptive_tile_size_reduces_for_large_images(self):
+        small = np.zeros((1000, 1000, 3), dtype=np.uint8)
+        medium = np.zeros((2500, 2500, 3), dtype=np.uint8)
+        large = np.zeros((4000, 4000, 3), dtype=np.uint8)
+        self.assertEqual(self._adaptive_tile_size(small, 160), 160)
+        self.assertEqual(self._adaptive_tile_size(medium, 160), 128)
+        self.assertEqual(self._adaptive_tile_size(large, 160), 96)
+
+    def test_tiled_output_writes_directly_to_requested_size(self):
+        source = np.full((12, 16, 3), 80, dtype=np.uint8)
+
+        def fake_tile(_session, piece):
+            return cv2.resize(piece, (piece.shape[1] * 4, piece.shape[0] * 4))
+
+        with patch("ml_engine._run_tile", side_effect=fake_tile):
+            result = self._run_tiled(
+                object(), source, tile=8, pad=2, output_size=(20, 15)
+            )
+        self.assertEqual(result.shape, (15, 20, 3))
+        self.assertEqual(result.dtype, np.uint8)
+
+    def test_tiled_output_defaults_to_four_x(self):
+        source = np.full((8, 10, 3), 80, dtype=np.uint8)
+
+        def fake_tile(_session, piece):
+            return cv2.resize(piece, (piece.shape[1] * 4, piece.shape[0] * 4))
+
+        with patch("ml_engine._run_tile", side_effect=fake_tile):
+            result = self._run_tiled(object(), source, tile=8, pad=1)
+        self.assertEqual(result.shape, (32, 40, 3))
+
+    def test_tiled_inference_honors_cancellation(self):
+        source = np.zeros((8, 8, 3), dtype=np.uint8)
+        with self.assertRaises(InterruptedError):
+            self._run_tiled(
+                object(), source, tile=8, pad=1, cancel_check=lambda: True
+            )
+
+    def test_invalid_target_size_is_rejected(self):
+        source = np.zeros((8, 8, 3), dtype=np.uint8)
+        with self.assertRaises(ValueError):
+            self._run_tiled(
+                object(), source, tile=8, pad=1, output_size=(0, 32)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
