@@ -474,91 +474,140 @@ def _get_face_session(face_model: str = "GFPGAN v1.4"):
 # Tiled NAFNet AI Deblurring
 # ----------------------------------------------------------------------
 def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
+    """Run NAFNet without distorting the source aspect ratio."""
     if not isinstance(bgr, np.ndarray) or bgr.ndim != 3 or bgr.shape[2] != 3 or bgr.size == 0:
         raise ValueError("Expected a valid BGR image.")
 
     session = _get_deblur_session()
-    inp_meta = session.get_inputs()[0]
-    inp_name = inp_meta.name
-    out_name = session.get_outputs()[0].name
-    inp_shape = inp_meta.shape
-    fixed_hw = (
-        isinstance(inp_shape[2], int) and isinstance(inp_shape[3], int)
-        and inp_shape[2] > 0 and inp_shape[3] > 0
-    )
+    try:
+        inp_meta = session.get_inputs()[0]
+        inp_name = inp_meta.name
+        out_name = session.get_outputs()[0].name
+        inp_shape = inp_meta.shape
+        fixed_hw = (
+            isinstance(inp_shape[2], int) and isinstance(inp_shape[3], int)
+            and inp_shape[2] > 0 and inp_shape[3] > 0
+        )
 
-    h, w = bgr.shape[:2]
-    max_s = DEBLUR_MODEL["max_side"]
-    src = bgr
-    if max(h, w) > max_s:
-        r = max_s / float(max(h, w))
-        src = cv2.resize(bgr, (max(1, int(w * r)), max(1, int(h * r))), interpolation=cv2.INTER_AREA)
+        h, w = bgr.shape[:2]
+        max_s = DEBLUR_MODEL["max_side"]
+        src = bgr
+        if max(h, w) > max_s:
+            r = max_s / float(max(h, w))
+            src = cv2.resize(
+                bgr,
+                (max(1, int(round(w * r))), max(1, int(round(h * r)))),
+                interpolation=cv2.INTER_AREA,
+            )
 
-    sh, sw = src.shape[:2]
+        sh, sw = src.shape[:2]
 
-    if fixed_hw:
-        fh, fw = int(inp_shape[2]), int(inp_shape[3])
-        if progress is not None:
-            progress(0.25, 1, 2)
-        resized = cv2.resize(src, (fw, fh), interpolation=cv2.INTER_AREA if max(sh, sw) > max(fh, fw) else cv2.INTER_CUBIC)
-        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        tensor = np.transpose(rgb, (2, 0, 1))[None, ...]
-        pred = session.run([out_name], {inp_name: tensor})[0]
-        pred = np.nan_to_num(pred[0].transpose(1, 2, 0), nan=0.0, posinf=1.0, neginf=0.0)
-        pred_u8 = (np.clip(pred, 0.0, 1.0) * 255.0).round().astype(np.uint8)
-        out = cv2.resize(cv2.cvtColor(pred_u8, cv2.COLOR_RGB2BGR), (sw, sh), interpolation=cv2.INTER_LANCZOS4)
-        if progress is not None:
-            progress(1.0, 2, 2)
-    else:
-        tile = DEBLUR_MODEL["tile"]
-        pad = DEBLUR_MODEL["pad"]
-        out = np.zeros_like(src, dtype=np.uint8)
-        ys = list(range(0, sh, tile))
-        xs = list(range(0, sw, tile))
-        total = max(1, len(ys) * len(xs))
-        done = 0
+        if fixed_hw:
+            # Letterbox instead of stretching: preserve faces and object geometry
+            # when the model's fixed input aspect ratio differs from the photo.
+            fh, fw = int(inp_shape[2]), int(inp_shape[3])
+            if cancel_check is not None and cancel_check():
+                raise InterruptedError("AI deblurring cancelled by user.")
+            fit = min(fw / float(sw), fh / float(sh))
+            rw = max(1, min(fw, int(round(sw * fit))))
+            rh = max(1, min(fh, int(round(sh * fit))))
+            resized = cv2.resize(
+                src,
+                (rw, rh),
+                interpolation=cv2.INTER_AREA if fit < 1.0 else cv2.INTER_CUBIC,
+            )
+            left = (fw - rw) // 2
+            top = (fh - rh) // 2
+            right = fw - rw - left
+            bottom = fh - rh - top
+            if left or top or right or bottom:
+                resized = cv2.copyMakeBorder(
+                    resized, top, bottom, left, right, cv2.BORDER_REFLECT_101
+                )
 
-        for y in ys:
-            for x in xs:
-                if cancel_check is not None and cancel_check():
-                    raise InterruptedError("AI deblurring cancelled by user.")
+            if progress is not None:
+                progress(0.25, 1, 2)
+            rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+            tensor = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None, ...])
+            pred = session.run([out_name], {inp_name: tensor})[0]
+            pred = np.nan_to_num(
+                pred[0].transpose(1, 2, 0), nan=0.0, posinf=1.0, neginf=0.0
+            )
+            pred = np.clip(pred, 0.0, 1.0)
+            # Be defensive if an exported model returns a spatial size different
+            # from its input tensor; restore the expected model canvas first.
+            if pred.shape[:2] != (fh, fw):
+                pred = cv2.resize(pred, (fw, fh), interpolation=cv2.INTER_CUBIC)
+            pred_u8 = np.rint(pred * 255.0).astype(np.uint8)
+            pred_bgr = cv2.cvtColor(pred_u8, cv2.COLOR_RGB2BGR)
+            # Remove the letterbox and return to the original working dimensions.
+            pred_crop = pred_bgr[top:top + rh, left:left + rw]
+            out = cv2.resize(
+                pred_crop, (sw, sh), interpolation=cv2.INTER_LANCZOS4
+            )
+            if progress is not None:
+                progress(1.0, 2, 2)
+            del resized, rgb, tensor, pred, pred_u8, pred_bgr, pred_crop
+        else:
+            tile = max(32, int(DEBLUR_MODEL["tile"]))
+            pad = max(0, int(DEBLUR_MODEL["pad"]))
+            out = np.empty_like(src, dtype=np.uint8)
+            ys = list(range(0, sh, tile))
+            xs = list(range(0, sw, tile))
+            total = max(1, len(ys) * len(xs))
+            done = 0
 
-                y0, x0 = max(0, y - pad), max(0, x - pad)
-                y1, x1 = min(sh, y + tile + pad), min(sw, x + tile + pad)
-                piece = src[y0:y1, x0:x1]
-                ph, pw = piece.shape[:2]
+            for y in ys:
+                for x in xs:
+                    if cancel_check is not None and cancel_check():
+                        raise InterruptedError("AI deblurring cancelled by user.")
 
-                pad_h = (32 - (ph % 32)) % 32
-                pad_w = (32 - (pw % 32)) % 32
-                if pad_h or pad_w:
-                    piece_p = cv2.copyMakeBorder(piece, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
-                else:
-                    piece_p = piece
+                    y0, x0 = max(0, y - pad), max(0, x - pad)
+                    y1, x1 = min(sh, y + tile + pad), min(sw, x + tile + pad)
+                    piece = src[y0:y1, x0:x1]
+                    ph, pw = piece.shape[:2]
+                    pad_h = (32 - (ph % 32)) % 32
+                    pad_w = (32 - (pw % 32)) % 32
+                    if pad_h or pad_w:
+                        piece_p = cv2.copyMakeBorder(
+                            piece, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101
+                        )
+                    else:
+                        piece_p = piece
 
-                rgb = cv2.cvtColor(piece_p, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-                tensor = np.transpose(rgb, (2, 0, 1))[None, ...]
-                pred = session.run([out_name], {inp_name: tensor})[0]
-                pred = np.nan_to_num(pred[0].transpose(1, 2, 0), nan=0.0, posinf=1.0, neginf=0.0)
-                pred_u8 = (np.clip(pred[:ph, :pw], 0.0, 1.0) * 255.0).round().astype(np.uint8)
-                pred_bgr = cv2.cvtColor(pred_u8, cv2.COLOR_RGB2BGR)
+                    rgb = cv2.cvtColor(piece_p, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+                    tensor = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None, ...])
+                    pred = session.run([out_name], {inp_name: tensor})[0]
+                    pred = np.nan_to_num(
+                        pred[0].transpose(1, 2, 0), nan=0.0, posinf=1.0, neginf=0.0
+                    )
+                    if pred.shape[:2] != piece_p.shape[:2]:
+                        pred = cv2.resize(
+                            pred, (piece_p.shape[1], piece_p.shape[0]),
+                            interpolation=cv2.INTER_CUBIC,
+                        )
+                    pred_u8 = np.rint(np.clip(pred[:ph, :pw], 0.0, 1.0) * 255.0).astype(np.uint8)
+                    pred_bgr = cv2.cvtColor(pred_u8, cv2.COLOR_RGB2BGR)
 
-                cy, cx = y - y0, x - x0
-                th, tw = min(tile, sh - y), min(tile, sw - x)
-                out[y:y + th, x:x + tw] = pred_bgr[cy:cy + th, cx:cx + tw]
+                    cy, cx = y - y0, x - x0
+                    th, tw = min(tile, sh - y), min(tile, sw - x)
+                    out[y:y + th, x:x + tw] = pred_bgr[cy:cy + th, cx:cx + tw]
 
-                done += 1
-                if progress is not None:
-                    progress(done / total, done, total)
+                    done += 1
+                    if progress is not None:
+                        progress(done / total, done, total)
+                    del piece, piece_p, rgb, tensor, pred, pred_u8, pred_bgr
 
-    if out.shape[:2] != (h, w):
-        out = cv2.resize(out, (w, h), interpolation=cv2.INTER_LANCZOS4)
+        if out.shape[:2] != (h, w):
+            out = cv2.resize(out, (w, h), interpolation=cv2.INTER_LANCZOS4)
 
-    alpha = float(np.clip(strength, 0.0, 1.0))
-    if alpha < 0.99:
-        out = cv2.addWeighted(out, alpha, bgr, 1.0 - alpha, 0)
-    del session
-    gc.collect()
-    return np.ascontiguousarray(out)
+        alpha = float(np.clip(strength, 0.0, 1.0))
+        if alpha < 0.99:
+            out = cv2.addWeighted(out, alpha, bgr, 1.0 - alpha, 0)
+        return np.ascontiguousarray(out)
+    finally:
+        del session
+        gc.collect()
 
 
 # ----------------------------------------------------------------------
