@@ -367,6 +367,20 @@ def measure(rgb):
     }
 
 
+
+def _cached_measurement(state, image, signature):
+    """Reuse preview measurements until the source or edit settings change."""
+    cached = state.get("ps_measurement_cache")
+    if isinstance(cached, dict) and cached.get("signature") == signature:
+        return cached["value"]
+
+    value = measure(image)
+    state["ps_measurement_cache"] = {
+        "signature": signature,
+        "value": value,
+    }
+    return value
+
 def encode(arr, fmt, quality=95):
     has_alpha = arr.ndim == 3 and arr.shape[2] == 4
     fmt = fmt.upper()
@@ -861,7 +875,18 @@ def _studio(viewer_builder=None):
         with st.expander("📊 Real Image Measurements (Original → Edited)"):
             m0 = ss.get("ps_m0")
             if m0:
-                m1 = measure(edited_prev)
+                measurement_sig = json.dumps(
+                    [
+                        params,
+                        ss.get("ps_src_id"),
+                        bool(ss.get("ps_ai_applied")),
+                        ss.get("ps_bg_choice"),
+                        ss.get("ps_bg_hex"),
+                        ss.get("ps_bg_custom_sig"),
+                    ],
+                    sort_keys=True,
+                )
+                m1 = _cached_measurement(ss, edited_prev, measurement_sig)
                 df = pd.DataFrame(
                     {
                         "Metric": list(m0.keys()),
