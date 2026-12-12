@@ -721,6 +721,28 @@ def _mode_ai_fallback(img, s, info, mode):
     return _smart_sharpen(img, need, s)
 
 
+def _remini_color_detail(img, info, strength):
+    """Balanced post-AI polish: natural contrast, colour and restrained edge clarity."""
+    info = info or {}
+    s = float(np.clip(strength, 0.0, 1.0))
+
+    if info.get("low_contrast"):
+        img = _auto_contrast(img, strength=0.28)
+
+    # Mild local contrast reveals texture without creating hard HDR halos.
+    img = _clahe(img, clip=0.38, grid=10)
+
+    # Lift muted colours more than already-saturated colours.
+    img = _vibrance(img, 0.14 + 0.14 * s)
+    if info.get("dull"):
+        img = _saturation(img, 1.03 + 0.07 * s)
+
+    # A small final edge pass helps fine details read clearly after upscaling.
+    # Keep the amount bounded to protect skin and avoid crunchy outlines.
+    need = float(np.clip(info.get("blur_need", 0.35), 0.0, 1.0))
+    return _unsharp(img, 0.10 + 0.16 * need + 0.05 * s, 1.0)
+
+
 def _mode_portrait(img, s, info=None):
     img = _denoise(img, 0.22 * s)
     img = _auto_brightness(img, target=128)
@@ -844,11 +866,12 @@ def enhance_image(
     elif scale > 1.001:
         bgr = _upscale_classic(bgr, scale)
 
-    # Post-AI natural tone & shadow recovery so Remini-style detail pops naturally
+    # Post-AI Remini-inspired polish: natural tone, richer muted colours,
+    # gentle local contrast and restrained detail sharpening. No face synthesis
+    # is performed here, so facial geometry and identity remain untouched.
     if ai_used:
-        if info.get("low_contrast"):
-            bgr = _auto_contrast(bgr, strength=0.35)
         bgr = _shadows_highlights(bgr, 0.18 + 0.15 * s, 0.10)
+        bgr = _remini_color_detail(bgr, info, s)
 
     if is_fast:
         bgr = _finish(bgr, scale, clarity * 0.55, highlights, vividness, skin=None, ai_used=False)
