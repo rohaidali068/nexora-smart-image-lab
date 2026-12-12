@@ -17,6 +17,7 @@ from ml_engine import (
     _blend_ai_with_source,
     _build_face_protection_mask,
     ml_upscale_detailed,
+    ai_deblur,
 )
 
 from unittest.mock import patch
@@ -232,6 +233,62 @@ class AdaptiveTiledInferenceTests(unittest.TestCase):
             self._run_tiled(
                 object(), source, tile=8, pad=1, output_size=(0, 32)
             )
+
+
+class NAFNetSmallTileSafetyTests(unittest.TestCase):
+    def test_dynamic_nafnet_tiles_are_padded_to_safe_minimum(self):
+        captured = {}
+
+        class FakeSession:
+            def get_inputs(self):
+                return [type("Input", (), {"name": "input", "shape": [1, 3, None, None]})()]
+
+            def get_outputs(self):
+                return [type("Output", (), {"name": "output"})()]
+
+            def run(self, _names, feed):
+                tensor = feed["input"]
+                captured["shape"] = tensor.shape
+                return [tensor.copy()]
+
+        source = np.full((35, 37, 3), 90, dtype=np.uint8)
+        with patch("ml_engine._get_deblur_session", return_value=FakeSession()), patch(
+            "ml_engine.DEBLUR_MODEL",
+            {**__import__("ml_engine").DEBLUR_MODEL, "tile": 32, "pad": 0, "max_side": 640},
+        ):
+            result = ai_deblur(source, strength=1.0)
+
+        self.assertEqual(result.shape, source.shape)
+        self.assertGreaterEqual(captured["shape"][2], 128)
+        self.assertGreaterEqual(captured["shape"][3], 128)
+        self.assertEqual(captured["shape"][2] % 32, 0)
+        self.assertEqual(captured["shape"][3] % 32, 0)
+
+    def test_dynamic_nafnet_padding_handles_single_pixel_dimension(self):
+        captured = {}
+
+        class FakeSession:
+            def get_inputs(self):
+                return [type("Input", (), {"name": "input", "shape": [1, 3, None, None]})()]
+
+            def get_outputs(self):
+                return [type("Output", (), {"name": "output"})()]
+
+            def run(self, _names, feed):
+                tensor = feed["input"]
+                captured["shape"] = tensor.shape
+                return [tensor.copy()]
+
+        source = np.full((1, 35, 3), 90, dtype=np.uint8)
+        with patch("ml_engine._get_deblur_session", return_value=FakeSession()), patch(
+            "ml_engine.DEBLUR_MODEL",
+            {**__import__("ml_engine").DEBLUR_MODEL, "tile": 32, "pad": 0, "max_side": 640},
+        ):
+            result = ai_deblur(source, strength=1.0)
+
+        self.assertEqual(result.shape, source.shape)
+        self.assertGreaterEqual(captured["shape"][2], 128)
+        self.assertGreaterEqual(captured["shape"][3], 128)
 
 
 if __name__ == "__main__":
