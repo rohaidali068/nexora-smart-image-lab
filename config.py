@@ -57,7 +57,7 @@ MODES = {
     "HD Enhancement": "Balanced multi-stage restoration, edge clarity, and clean 2x/HD detail.",
     "Ultra HD Enhancement": "Deep texture recovery with Real-ESRGAN AI super-resolution and micro-detail.",
     "Professional AI Restoration": "Full AI pipeline: NAFNet deblurring (when available) + Real-ESRGAN + polish.",
-    "Portrait Enhancement": "Crisp eyes, hair & natural skin texture while strictly preserving real identity.",
+    "Portrait Enhancement": "Improves portrait clarity with optional face retouching OFF by default; AI upscaling may still alter fine details.",
     "Old Photo Restoration": "Reduces scratches, noise, fading, and color casts in aged photographs.",
 }
 
