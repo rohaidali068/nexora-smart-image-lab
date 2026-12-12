@@ -333,6 +333,14 @@ def apply_studio_pipeline(rgb_base: np.ndarray, params: dict, tag: str = "prev")
 
 
 
+
+def _clear_preview_caches(state):
+    """Release cached preview and measurement results when their source is replaced."""
+    state.pop("ps_preview_cache", None)
+    state.pop("ps_measurement_cache", None)
+
+
+
 def _cached_studio_preview(state, base_image, params, tag="prev"):
     """Keep one bounded Pro Studio preview result for unchanged inputs."""
     signature = json.dumps(
@@ -478,6 +486,7 @@ def _persist_param(key):
 
 def _set_param_values(state, params):
     """Synchronize widget keys and durable values from one parameter snapshot."""
+    _clear_preview_caches(state)
     saved = _saved_params(state)
     for key in DEFAULTS:
         value = _coerce(key, params.get(key, DEFAULTS[key]))
@@ -546,6 +555,7 @@ def _redo():
 
 def _reset_param_values(state, keys):
     """Reset only the selected tool values in both state stores."""
+    _clear_preview_caches(state)
     saved = _saved_params(state)
     for key in keys:
         if key not in DEFAULTS:
@@ -571,7 +581,7 @@ def _reset_all():
             prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
             ss["ps_prev_arr"] = np.array(prev)
     ss["ps_export"] = None
-    ss.pop("ps_preview_cache", None)
+    _clear_preview_caches(ss)
     ss["ps_cache"] = {}
     ss["ps_seg_cache"] = {}
     ss["ps_seg_error"] = None
@@ -608,6 +618,7 @@ def _clear_custom_background_state(state):
 
 def _set_source(img, name, sig):
     ss = st.session_state
+    _clear_preview_caches(ss)
     rgb_img = img.convert("RGB")
     ss["ps_orig"] = rgb_img
     ss["ps_base_full"] = rgb_img
@@ -639,6 +650,7 @@ def _set_source(img, name, sig):
 
 def _clear_source():
     ss = st.session_state
+    _clear_preview_caches(ss)
     for k in (
         "ps_orig", "ps_base_full", "ps_prev_arr", "ps_name", "ps_src_id",
         "ps_info", "ps_m0", "ps_export", "ps_cache", "ps_seg_cache",
@@ -721,6 +733,7 @@ def _run_studio_ai(scale_label, model_name, use_deblur, use_gfpgan, gfp_strength
         )
         prog_bar.progress(1.0, text="AI Ultra Restore complete!")
         out_pil = Image.fromarray(np.clip(out_bgr, 0, 255).astype(np.uint8)[:, :, ::-1])
+        _clear_preview_caches(ss)
         ss["ps_base_full"] = out_pil
         ss["ps_ai_applied"] = True
         ss["ps_ai_meta"] = meta
