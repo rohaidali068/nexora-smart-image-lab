@@ -8,7 +8,13 @@ import unittest
 
 import numpy as np
 
-from ml_engine import AI_BLEND, _blend_ai_with_source
+from ml_engine import (
+    AI_BLEND,
+    AI_BLEND_MIN,
+    AI_BLEND_MAX,
+    _adaptive_ai_blend_strength,
+    _blend_ai_with_source,
+)
 
 
 class SourceAwareBlendTests(unittest.TestCase):
@@ -20,6 +26,28 @@ class SourceAwareBlendTests(unittest.TestCase):
         self.assertAlmostEqual(AI_BLEND, 0.90)
         result = _blend_ai_with_source(self.ai, self.source)
         self.assertTrue(np.all(result == 190))
+
+    def test_adaptive_blend_stays_within_safe_bounds(self):
+        sharp = np.indices((64, 64)).sum(axis=0) % 2
+        sharp = np.repeat((sharp * 255).astype(np.uint8)[:, :, None], 3, axis=2)
+        soft = np.full((64, 64, 3), 128, dtype=np.uint8)
+
+        sharp_weight = _adaptive_ai_blend_strength(sharp)
+        soft_weight = _adaptive_ai_blend_strength(soft)
+
+        self.assertGreaterEqual(sharp_weight, AI_BLEND_MIN)
+        self.assertLessEqual(sharp_weight, AI_BLEND_MAX)
+        self.assertGreaterEqual(soft_weight, AI_BLEND_MIN)
+        self.assertLessEqual(soft_weight, AI_BLEND_MAX)
+        self.assertLess(sharp_weight, soft_weight)
+
+    def test_adaptive_blend_rejects_invalid_source(self):
+        with self.assertRaises(ValueError):
+            _adaptive_ai_blend_strength(np.zeros((8, 8), dtype=np.uint8))
+
+    def test_adaptive_blend_handles_tiny_source(self):
+        tiny = np.zeros((2, 2, 3), dtype=np.uint8)
+        self.assertEqual(_adaptive_ai_blend_strength(tiny), AI_BLEND_MAX)
 
     def test_zero_ai_weight_returns_source(self):
         result = _blend_ai_with_source(self.ai, self.source, blend=0.0)
