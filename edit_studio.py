@@ -844,188 +844,188 @@ def _studio(viewer_builder=None):
     # RIGHT COLUMN – TOOLS PANEL (Single-active-tool accordion)
     # ==================================================================
     with right:
-        st.markdown("### 🛠️ Editing Tools")
-        st.caption("Select a tool to open its controls. Preview updates automatically from the original source.")
+        st.caption("Choose a tool below to edit your photo. Your previous edits remain active when you switch tools.")
 
         active = ss.get("ps_active_tool")
 
-        for tool_id, tool_label, tool_keys in TOOLS:
-            is_open = active == tool_id
-            modified = (
-                bool(ss.get("ps_ai_applied"))
-                if tool_id == "ai_restore"
-                else _tool_modified(tool_keys)
-            )
-            badge = " ●" if modified else ""
-            arrow = "▾ " if is_open else "▸ "
-
-            if st.button(
-                f"{arrow}{tool_label}{badge}",
-                key=f"ps_btn_tool_{tool_id}",
-                use_container_width=True,
-            ):
-                ss["ps_active_tool"] = None if is_open else tool_id
-                st.rerun()
-
-            if is_open:
-                with st.container(border=True):
-                    if tool_id == "bg_blur":
-                        seg_info = segmentation_engine.seg_status()
-                        if not seg_info["available"]:
-                            st.error(seg_info["error"])
+        with st.expander("🛠️ Tools — click to view all editing tools", expanded=True):
+            for tool_id, tool_label, tool_keys in TOOLS:
+                is_open = active == tool_id
+                modified = (
+                    bool(ss.get("ps_ai_applied"))
+                    if tool_id == "ai_restore"
+                    else _tool_modified(tool_keys)
+                )
+                badge = " ●" if modified else ""
+                arrow = "▾ " if is_open else "▸ "
+    
+                if st.button(
+                    f"{arrow}{tool_label}{badge}",
+                    key=f"ps_btn_tool_{tool_id}",
+                    use_container_width=True,
+                ):
+                    ss["ps_active_tool"] = None if is_open else tool_id
+                    st.rerun()
+    
+                if is_open:
+                    with st.container(border=True):
+                        if tool_id == "bg_blur":
+                            seg_info = segmentation_engine.seg_status()
+                            if not seg_info["available"]:
+                                st.error(seg_info["error"])
+                            else:
+                                st.caption("AI Segmentation: **U2-Net Portable (ONNX)** — keeps person/subject sharp.")
+                                if seg_info.get("note"):
+                                    st.caption(seg_info["note"])
+                                for k in tool_keys:
+                                    _render_tool_control(k)
+    
+                        elif tool_id == "bg_remover":
+                            seg_info = segmentation_engine.seg_status()
+                            if not seg_info["available"]:
+                                st.error(seg_info["error"])
+                            else:
+                                st.caption("AI Cutout: **U2-Net Portable (ONNX)** — supports transparent PNG & custom backgrounds.")
+                                if seg_info.get("note"):
+                                    st.caption(seg_info["note"])
+                                _render_tool_control("bg_rem_on")
+                                bg_choice = st.selectbox("Replacement Background", BG_CHOICE_OPTIONS, key="ps_bg_choice")
+                                if bg_choice == "Custom Color":
+                                    st.color_picker("Pick background color", key="ps_bg_hex")
+                                elif bg_choice == "Custom Uploaded Image":
+                                    cbg = st.file_uploader("Upload replacement background image", type=None, key="ps_bg_upload")
+                                    if cbg is not None:
+                                        csig = _uploaded_content_signature("bg", cbg)
+                                        if csig != ss.get("ps_bg_custom_sig"):
+                                            try:
+                                                bg_im = ImageOps.exif_transpose(Image.open(cbg)).convert("RGB")
+                                                bg_im.thumbnail((config.UHD_SIDE, config.UHD_SIDE), Image.LANCZOS)
+                                                ss["ps_bg_custom_arr"] = np.array(bg_im)
+                                                ss["ps_bg_custom_sig"] = csig
+                                            except Exception as exc:
+                                                _clear_custom_background_state(ss)
+                                                st.error(f"Could not read background image: {exc}")
+                                    else:
+                                        # Do not keep applying a previous background after its upload is removed.
+                                        _clear_custom_background_state(ss)
+                                for k in ("bg_rem_feather", "bg_rem_scale", "bg_rem_x", "bg_rem_y"):
+                                    _render_tool_control(k)
+    
+                        elif tool_id == "ai_restore":
+                            info_ai = ml_engine.ai_status(ss.get("ps_ai_model"))
+                            if not info_ai["available"]:
+                                st.error(info_ai["error"])
+                            else:
+                                st.caption(f"Engine: **Real-ESRGAN ONNX** • Device: **{info_ai['device']}**")
+                                ai_model = st.selectbox("Real-ESRGAN Model", list(ml_engine.MODELS.keys()), key="ps_ai_model")
+                                ai_scale = st.selectbox("Resolution Mode", config.STUDIO_AI_SCALES, key="ps_ai_scale")
+    
+                                deb_ready = ml_engine.deblur_ready()
+                                use_deblur = st.toggle(
+                                    "AI Deblurring (NAFNet ONNX)",
+                                    value=False,
+                                    key="ps_ai_deblur",
+                                    help="Removes motion blur & JPEG blocking before upscaling.",
+                                )
+                                if use_deblur and not deb_ready:
+                                    st.warning("NAFNet model (~92 MB) not cached yet.")
+                                    if st.button("⬇️ Download NAFNet (~92 MB)", key="ps_dl_nafnet"):
+                                        with st.spinner("Downloading deblurring_nafnet_2025may.onnx..."):
+                                            try:
+                                                ml_engine.download_deblur_model()
+                                                st.rerun()
+                                            except Exception as exc:
+                                                st.error(str(exc))
+    
+                                gfp_ready = ml_engine.gfpgan_ready()
+                                use_gfp = st.toggle(
+                                    "Optional Portrait Face Care (GFPGAN)",
+                                    value=False,
+                                    key="ps_ai_gfpgan",
+                                    help="Optional facial reconstruction. It may alter facial features, skin texture or identity; leave OFF for strict face preservation.",
+                                )
+                                st.caption("Strict face preservation: keep this option OFF. Super-resolution can run without face reconstruction.")
+                                gfp_strength = st.slider(
+                                    "GFPGAN Restoration Strength",
+                                    20,
+                                    90,
+                                    70,
+                                    key="ps_ai_gfp_str",
+                                    disabled=not use_gfp,
+                                )
+                                if use_gfp and not gfp_ready:
+                                    st.warning("GFPGANv1.4.onnx (~340 MB) is not downloaded yet.")
+                                    if st.button("⬇️ Download GFPGAN (~340 MB)", key="ps_dl_gfp_studio"):
+                                        with st.spinner("Downloading GFPGANv1.4.onnx..."):
+                                            try:
+                                                ml_engine.download_gfpgan_model()
+                                                st.rerun()
+                                            except Exception as exc:
+                                                st.error(str(exc))
+    
+                                if info_ai.get("note"):
+                                    st.caption(info_ai["note"])
+    
+                                c_run, c_rst = st.columns(2)
+                                if c_run.button("🚀 Apply AI Ultra Restore", type="primary", use_container_width=True, key="ps_ai_go"):
+                                    if _run_studio_ai(
+                                        ai_scale,
+                                        ai_model,
+                                        use_deblur and ml_engine.deblur_ready(),
+                                        use_gfp and ml_engine.gfpgan_ready(),
+                                        gfp_strength,
+                                    ):
+                                        st.rerun()
+                                if c_rst.button("↺ Reset AI", use_container_width=True, key="ps_ai_rst", disabled=not ss.get("ps_ai_applied")):
+                                    ss["ps_ai_applied"] = False
+                                    ss["ps_ai_meta"] = None
+                                    ss["ps_ai_note"] = None
+                                    ss["ps_base_full"] = ss["ps_orig"]
+                                    prev = ss["ps_orig"].copy()
+                                    prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+                                    ss["ps_prev_arr"] = np.array(prev)
+                                    ss["ps_cache"] = {}
+                                    ss["ps_seg_cache"] = {}
+                                    ss["ps_export"] = None
+                                    st.rerun()
+    
+                                if ss.get("ps_ai_meta"):
+                                    m = ss["ps_ai_meta"]
+                                    st.success(
+                                        f"Active: {m['model_file']} • {m['elapsed']:.1f}s • "
+                                        f"{m['orig_size'][0]}×{m['orig_size'][1]} → {m['output_size'][0]}×{m['output_size'][1]}"
+                                    )
+                                if ss.get("ps_ai_note"):
+                                    st.info(ss["ps_ai_note"])
+                                st.caption(
+                                    "AI super-resolution reconstructs plausible textures but cannot guarantee recovery "
+                                    "of details never captured in the original photo."
+                                )
                         else:
-                            st.caption("AI Segmentation: **U2-Net Portable (ONNX)** — keeps person/subject sharp.")
-                            if seg_info.get("note"):
-                                st.caption(seg_info["note"])
                             for k in tool_keys:
                                 _render_tool_control(k)
-
-                    elif tool_id == "bg_remover":
-                        seg_info = segmentation_engine.seg_status()
-                        if not seg_info["available"]:
-                            st.error(seg_info["error"])
-                        else:
-                            st.caption("AI Cutout: **U2-Net Portable (ONNX)** — supports transparent PNG & custom backgrounds.")
-                            if seg_info.get("note"):
-                                st.caption(seg_info["note"])
-                            _render_tool_control("bg_rem_on")
-                            bg_choice = st.selectbox("Replacement Background", BG_CHOICE_OPTIONS, key="ps_bg_choice")
-                            if bg_choice == "Custom Color":
-                                st.color_picker("Pick background color", key="ps_bg_hex")
-                            elif bg_choice == "Custom Uploaded Image":
-                                cbg = st.file_uploader("Upload replacement background image", type=None, key="ps_bg_upload")
-                                if cbg is not None:
-                                    csig = _uploaded_content_signature("bg", cbg)
-                                    if csig != ss.get("ps_bg_custom_sig"):
-                                        try:
-                                            bg_im = ImageOps.exif_transpose(Image.open(cbg)).convert("RGB")
-                                            bg_im.thumbnail((config.UHD_SIDE, config.UHD_SIDE), Image.LANCZOS)
-                                            ss["ps_bg_custom_arr"] = np.array(bg_im)
-                                            ss["ps_bg_custom_sig"] = csig
-                                        except Exception as exc:
-                                            _clear_custom_background_state(ss)
-                                            st.error(f"Could not read background image: {exc}")
-                                else:
-                                    # Do not keep applying a previous background after its upload is removed.
-                                    _clear_custom_background_state(ss)
-                            for k in ("bg_rem_feather", "bg_rem_scale", "bg_rem_x", "bg_rem_y"):
-                                _render_tool_control(k)
-
-                    elif tool_id == "ai_restore":
-                        info_ai = ml_engine.ai_status(ss.get("ps_ai_model"))
-                        if not info_ai["available"]:
-                            st.error(info_ai["error"])
-                        else:
-                            st.caption(f"Engine: **Real-ESRGAN ONNX** • Device: **{info_ai['device']}**")
-                            ai_model = st.selectbox("Real-ESRGAN Model", list(ml_engine.MODELS.keys()), key="ps_ai_model")
-                            ai_scale = st.selectbox("Resolution Mode", config.STUDIO_AI_SCALES, key="ps_ai_scale")
-
-                            deb_ready = ml_engine.deblur_ready()
-                            use_deblur = st.toggle(
-                                "AI Deblurring (NAFNet ONNX)",
-                                value=False,
-                                key="ps_ai_deblur",
-                                help="Removes motion blur & JPEG blocking before upscaling.",
+    
+                        if tool_id != "ai_restore":
+                            b_rst, b_apply = st.columns(2)
+                            b_rst.button(
+                                "↺ Reset Tool",
+                                key=f"ps_rst_{tool_id}",
+                                on_click=_reset_keys,
+                                args=(tool_keys,),
+                                use_container_width=True,
                             )
-                            if use_deblur and not deb_ready:
-                                st.warning("NAFNet model (~92 MB) not cached yet.")
-                                if st.button("⬇️ Download NAFNet (~92 MB)", key="ps_dl_nafnet"):
-                                    with st.spinner("Downloading deblurring_nafnet_2025may.onnx..."):
-                                        try:
-                                            ml_engine.download_deblur_model()
-                                            st.rerun()
-                                        except Exception as exc:
-                                            st.error(str(exc))
-
-                            gfp_ready = ml_engine.gfpgan_ready()
-                            use_gfp = st.toggle(
-                                "Optional Portrait Face Care (GFPGAN)",
-                                value=False,
-                                key="ps_ai_gfpgan",
-                                help="Optional facial reconstruction. It may alter facial features, skin texture or identity; leave OFF for strict face preservation.",
-                            )
-                            st.caption("Strict face preservation: keep this option OFF. Super-resolution can run without face reconstruction.")
-                            gfp_strength = st.slider(
-                                "GFPGAN Restoration Strength",
-                                20,
-                                90,
-                                70,
-                                key="ps_ai_gfp_str",
-                                disabled=not use_gfp,
-                            )
-                            if use_gfp and not gfp_ready:
-                                st.warning("GFPGANv1.4.onnx (~340 MB) is not downloaded yet.")
-                                if st.button("⬇️ Download GFPGAN (~340 MB)", key="ps_dl_gfp_studio"):
-                                    with st.spinner("Downloading GFPGANv1.4.onnx..."):
-                                        try:
-                                            ml_engine.download_gfpgan_model()
-                                            st.rerun()
-                                        except Exception as exc:
-                                            st.error(str(exc))
-
-                            if info_ai.get("note"):
-                                st.caption(info_ai["note"])
-
-                            c_run, c_rst = st.columns(2)
-                            if c_run.button("🚀 Apply AI Ultra Restore", type="primary", use_container_width=True, key="ps_ai_go"):
-                                if _run_studio_ai(
-                                    ai_scale,
-                                    ai_model,
-                                    use_deblur and ml_engine.deblur_ready(),
-                                    use_gfp and ml_engine.gfpgan_ready(),
-                                    gfp_strength,
-                                ):
-                                    st.rerun()
-                            if c_rst.button("↺ Reset AI", use_container_width=True, key="ps_ai_rst", disabled=not ss.get("ps_ai_applied")):
-                                ss["ps_ai_applied"] = False
-                                ss["ps_ai_meta"] = None
-                                ss["ps_ai_note"] = None
-                                ss["ps_base_full"] = ss["ps_orig"]
-                                prev = ss["ps_orig"].copy()
-                                prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
-                                ss["ps_prev_arr"] = np.array(prev)
-                                ss["ps_cache"] = {}
-                                ss["ps_seg_cache"] = {}
-                                ss["ps_export"] = None
+                            if b_apply.button(
+                                "✔ Apply Changes",
+                                key=f"ps_app_{tool_id}",
+                                type="primary",
+                                use_container_width=True,
+                            ):
+                                # Keep every current control value before the panel unmounts.
+                                ss["ps_saved_params"].update(current_params())
+                                ss["ps_active_tool"] = None
                                 st.rerun()
-
-                            if ss.get("ps_ai_meta"):
-                                m = ss["ps_ai_meta"]
-                                st.success(
-                                    f"Active: {m['model_file']} • {m['elapsed']:.1f}s • "
-                                    f"{m['orig_size'][0]}×{m['orig_size'][1]} → {m['output_size'][0]}×{m['output_size'][1]}"
-                                )
-                            if ss.get("ps_ai_note"):
-                                st.info(ss["ps_ai_note"])
-                            st.caption(
-                                "AI super-resolution reconstructs plausible textures but cannot guarantee recovery "
-                                "of details never captured in the original photo."
-                            )
-                    else:
-                        for k in tool_keys:
-                            _render_tool_control(k)
-
-                    if tool_id != "ai_restore":
-                        b_rst, b_apply = st.columns(2)
-                        b_rst.button(
-                            "↺ Reset Tool",
-                            key=f"ps_rst_{tool_id}",
-                            on_click=_reset_keys,
-                            args=(tool_keys,),
-                            use_container_width=True,
-                        )
-                        if b_apply.button(
-                            "✔ Apply Changes",
-                            key=f"ps_app_{tool_id}",
-                            type="primary",
-                            use_container_width=True,
-                        ):
-                            # Keep every current control value before the panel unmounts.
-                            ss["ps_saved_params"].update(current_params())
-                            ss["ps_active_tool"] = None
-                            st.rerun()
-
-        with st.expander("🗂️ Save / Load Studio Presets (.json)"):
+    
+            with st.expander("🗂️ Save / Load Studio Presets (.json)"):
             st.download_button(
                 "💾 Save Preset (.json)",
                 data=json.dumps(params, indent=2),
