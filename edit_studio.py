@@ -285,9 +285,21 @@ def apply_adjustments(rgb, params, cache=None, cache_tag="prev"):
     return np.clip(x * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
 
+def _feather_subject_mask(mask: np.ndarray, feather: int) -> np.ndarray:
+    """Apply adjustable edge feathering to a reusable unfeathered subject mask."""
+    feather = max(0, int(feather))
+    if feather == 0:
+        return mask
+    sigma = float(feather) * 0.65
+    softened = cv2.GaussianBlur(mask, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    return np.clip(softened, 0.0, 1.0).astype(np.float32)
+
+
 def _get_cached_mask(rgb_geom: np.ndarray, params: dict, feather: int, tag: str = "prev"):
     ss = st.session_state
     cache = ss.setdefault("ps_seg_cache", {})
+    # Segmentation is independent of the UI feather slider. Cache the base mask
+    # once, then apply the inexpensive Gaussian edge feather for each setting.
     key = (
         tag,
         ss.get("ps_src_id"),
@@ -300,14 +312,14 @@ def _get_cached_mask(rgb_geom: np.ndarray, params: dict, feather: int, tag: str 
         int(params["crop_bottom"]),
         int(params["crop_left"]),
         int(params["crop_right"]),
-        int(feather),
     )
     if key in cache:
-        return cache[key]
-    mask = segmentation_engine.predict_subject_mask(rgb_geom, edge_feather=int(feather))
-    # Full-resolution float masks are large. Keep only one bounded preview mask.
-    _cache_small_array(cache, key, mask)
-    return mask
+        base_mask = cache[key]
+    else:
+        base_mask = segmentation_engine.predict_subject_mask(rgb_geom, edge_feather=0)
+        # Full-resolution float masks are large. Keep only one bounded preview mask.
+        _cache_small_array(cache, key, base_mask)
+    return _feather_subject_mask(base_mask, feather)
 
 
 def apply_studio_pipeline(rgb_base: np.ndarray, params: dict, tag: str = "prev"):
