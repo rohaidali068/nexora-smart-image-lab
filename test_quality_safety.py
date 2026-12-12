@@ -399,8 +399,8 @@ class ProStudioDeferredDownloadTests(unittest.TestCase):
         jpeg = image_download_factory(image, "JPEG", 94)()
         webp = image_download_factory(image, "WEBP", 90)()
 
-        self.assertTrue(png.startswith(b"\\x89PNG\\r\\n\\x1a\\n"))
-        self.assertTrue(jpeg.startswith(b"\\xff\\xd8"))
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertTrue(jpeg.startswith(b"\xff\xd8"))
         self.assertEqual(webp[:4], b"RIFF")
         self.assertEqual(webp[8:12], b"WEBP")
 
