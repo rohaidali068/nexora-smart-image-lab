@@ -382,6 +382,12 @@ def encode(arr, fmt, quality=95):
         raise ValueError("Unsupported format")
     return buf.getvalue()
 
+def image_download_factory(arr, fmt, quality=95):
+    """Encode a Pro Studio export only when its download is requested."""
+    def make_download():
+        return encode(arr, fmt, quality)
+    return make_download
+
 
 # ----------------------------------------------------------------------
 # State / Undo / Redo / Reset helpers
@@ -807,25 +813,24 @@ def _studio(viewer_builder=None):
                 exp = {
                     "sig": sig,
                     "fmt": out_fmt,
-                    "data": encode(full_arr, out_fmt, quality),
+                    "array": full_arr,
                     "mime": mime,
                     "name": f"{stem}_pro_studio.{ext}",
                     "size": (full_arr.shape[1], full_arr.shape[0]),
-                    "jpg_data": None if (full_arr.ndim == 3 and full_arr.shape[2] == 4 or out_fmt == "JPEG") else encode(full_arr, "JPEG", 94),
+                    "has_jpeg": not (full_arr.ndim == 3 and full_arr.shape[2] == 4 or out_fmt == "JPEG"),
                     "jpg_name": f"{stem}_pro_studio.jpg",
                 }
                 ss["ps_export"] = exp
-                del full_arr
             except Exception as exc:
                 exp = None
                 st.error(f"Could not prepare download: {exc}")
 
         if exp:
-            if exp.get("jpg_data") is not None:
+            if exp.get("has_jpeg"):
                 d1, d2 = st.columns(2)
                 d1.download_button(
                     f"⬇️ Download {exp['fmt']} ({exp['size'][0]}×{exp['size'][1]})",
-                    data=exp["data"],
+                    data=image_download_factory(exp["array"], exp["fmt"], quality),
                     file_name=exp["name"],
                     mime=exp["mime"],
                     type="primary",
@@ -834,7 +839,7 @@ def _studio(viewer_builder=None):
                 )
                 d2.download_button(
                     f"⬇️ Download JPEG ({exp['size'][0]}×{exp['size'][1]})",
-                    data=exp["jpg_data"],
+                    data=image_download_factory(exp["array"], "JPEG", 94),
                     file_name=exp["jpg_name"],
                     mime="image/jpeg",
                     use_container_width=True,
