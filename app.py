@@ -6,6 +6,7 @@ Run locally with:  python -m streamlit run app.py
 """
 import base64
 import gc
+import hashlib
 import io
 import json
 import time
@@ -1294,6 +1295,8 @@ with tab_enhance:
     )
 
     if uploaded is None:
+        st.session_state.upload_original = None
+        st.session_state.upload_original_key = None
         st.session_state.result = None
         st.session_state.source_key = None
         st.session_state.analysis = None
@@ -1302,15 +1305,32 @@ with tab_enhance:
     elif uploaded.size > config.MAX_UPLOAD_MB * 1024 * 1024:
         st.error(f"File exceeds {config.MAX_UPLOAD_MB} MB limit.")
     else:
-        key = f"{uploaded.name}-{uploaded.size}"
+        # Hash the uploaded bytes so two different photos with the same name
+        # and file size cannot accidentally reuse one another's cached original.
+        upload_digest = hashlib.sha256(uploaded.getbuffer()).hexdigest()
+        key = f"{uploaded.name}-{uploaded.size}-{upload_digest}"
         if st.session_state.source_key != key:
             st.session_state.source_key = key
+            st.session_state.upload_original = None
+            st.session_state.upload_original_key = None
             st.session_state.result = None
             st.session_state.analysis = None
             st.session_state.proc_sig = None
 
         try:
-            original = load_image(uploaded)
+            # Keep one decoded original per uploaded file in this user session.
+            # The enhancement result can safely reference the same PIL object,
+            # avoiding a second full-resolution decode after Streamlit reruns.
+            if (
+                st.session_state.get("upload_original_key") != key
+                or st.session_state.get("upload_original") is None
+            ):
+                original = load_image(uploaded)
+                st.session_state.upload_original = original
+                st.session_state.upload_original_key = key
+            else:
+                original = st.session_state.upload_original
+
             preview_image = create_preview_image(original)
             processing_image = create_processing_image(original)
         except Exception as exc:
