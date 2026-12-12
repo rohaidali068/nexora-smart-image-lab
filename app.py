@@ -435,6 +435,13 @@ def image_download_factory(img: Image.Image, fmt: str):
     return make_download
 
 
+def file_download_factory(path: Path):
+    """Read a history image only when its download button is clicked."""
+    def make_download():
+        return path.read_bytes()
+    return make_download
+
+
 def to_data_uri(img: Image.Image, fmt: str = "JPEG", quality: int = 90) -> str:
     buf = io.BytesIO()
     rgb = img if img.mode == "RGB" else img.convert("RGB")
@@ -1622,7 +1629,7 @@ with tab_history:
                     with b1:
                         st.download_button(
                             "⬇️ Download",
-                            data=enhanced_path.read_bytes(),
+                            data=file_download_factory(enhanced_path),
                             file_name=f"{Path(rec['original_name']).stem}_nexora{enhanced_path.suffix}",
                             mime=mime,
                             key=f"dl_{rec['id']}",
