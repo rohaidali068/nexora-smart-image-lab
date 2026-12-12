@@ -76,16 +76,21 @@ class SourceAwareBlendTests(unittest.TestCase):
 
 
 class RestorationCleanupRegressionTests(unittest.TestCase):
-    def test_detailed_upscale_releases_restored_canvas_only_once(self):
-        # Model-free regression: mocked inference returns a 4x canvas.
+    def test_detailed_upscale_uses_target_sized_inference_canvas(self):
+        # Model-free regression: tiled inference now returns the requested
+        # target size directly, rather than allocating a full 4x canvas.
         source = np.full((8, 8, 3), 80, dtype=np.uint8)
-        restored = np.full((32, 32, 3), 120, dtype=np.uint8)
+        restored = np.full((8, 8, 3), 120, dtype=np.uint8)
 
         with patch("ml_engine._get_session", return_value=object()), patch(
             "ml_engine._run_tiled", return_value=restored.copy()
-        ), patch("ml_engine._detect_faces_with_landmarks", return_value=[]):
+        ) as run_tiled, patch(
+            "ml_engine._detect_faces_with_landmarks", return_value=[]
+        ):
             output, metadata = ml_upscale_detailed(source, scale=1.0)
 
+        run_tiled.assert_called_once()
+        self.assertEqual(run_tiled.call_args.kwargs["output_size"], (8, 8))
         self.assertEqual(output.shape, source.shape)
         self.assertEqual(metadata["output_size"], (8, 8))
         self.assertIn("ai_blend", metadata)
