@@ -424,13 +424,17 @@ def _persist_param(key):
     _persist_param_value(state, key, state.get("ps_" + key, DEFAULTS[key]))
 
 
-def _set_params(params):
-    state = st.session_state
+def _set_param_values(state, params):
+    """Synchronize widget keys and durable values from one parameter snapshot."""
     saved = _saved_params(state)
-    for k in DEFAULTS:
-        value = _coerce(k, params.get(k, DEFAULTS[k]))
-        state["ps_" + k] = value
-        saved[k] = value
+    for key in DEFAULTS:
+        value = _coerce(key, params.get(key, DEFAULTS[key]))
+        state["ps_" + key] = value
+        saved[key] = value
+
+
+def _set_params(params):
+    _set_param_values(st.session_state, params)
 
 
 def _params_from_state(state):
@@ -488,12 +492,18 @@ def _redo():
     ss["ps_last"] = dict(nxt)
 
 
-def _reset_keys(keys):
-    state = st.session_state
+def _reset_param_values(state, keys):
+    """Reset only the selected tool values in both state stores."""
     saved = _saved_params(state)
-    for k in keys:
-        state["ps_" + k] = DEFAULTS[k]
-        saved[k] = DEFAULTS[k]
+    for key in keys:
+        if key not in DEFAULTS:
+            raise KeyError(f"Unknown Pro Studio parameter: {key}")
+        state["ps_" + key] = DEFAULTS[key]
+        saved[key] = DEFAULTS[key]
+
+
+def _reset_keys(keys):
+    _reset_param_values(st.session_state, keys)
 
 
 def _reset_all():
