@@ -10,6 +10,7 @@ import numpy as np
 import cv2
 
 from edit_studio import (
+    DEFAULTS,
     _clear_custom_background_state,
     _persist_param_value,
     _saved_params,
