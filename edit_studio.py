@@ -178,7 +178,9 @@ def apply_adjustments(rgb, params, cache=None, cache_tag="prev"):
         "grayscale", "clarity", "sharpness", "blur", "fade", "vignette",
     )
     if all(p[k] == DEFAULTS[k] for k in tone_keys):
-        return np.ascontiguousarray(out.copy())
+        # Avoid a full-frame copy when the input is already contiguous.
+        # Crop/rotate/flip views are still made contiguous when required.
+        return np.ascontiguousarray(out)
 
     x = out.astype(np.float32) / 255.0
 
