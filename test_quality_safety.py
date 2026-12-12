@@ -26,6 +26,8 @@ from edit_studio import (
     _clear_preview_caches,
     _cache_small_array,
     _make_preview_image,
+    _get_cached_mask,
+    _feather_subject_mask,
 )
 
 from ml_engine import (
@@ -40,6 +42,64 @@ from ml_engine import (
 )
 
 from unittest.mock import patch
+
+
+class ProStudioSegmentationMaskCacheTests(unittest.TestCase):
+    def test_feather_changes_reuse_one_base_segmentation_result(self):
+        state = {
+            "ps_src_id": "source-1",
+            "ps_ai_applied": False,
+            "ps_seg_cache": {},
+        }
+        image = np.zeros((64, 80, 3), dtype=np.uint8)
+        base_mask = np.zeros((64, 80), dtype=np.float32)
+        base_mask[12:52, 16:64] = 1.0
+        params = dict(DEFAULTS)
+
+        with patch("edit_studio.st.session_state", state), patch(
+            "edit_studio.segmentation_engine.predict_subject_mask",
+            return_value=base_mask,
+        ) as predict:
+            soft = _get_cached_mask(image, params, feather=2)
+            softer = _get_cached_mask(image, params, feather=6)
+
+        predict.assert_called_once_with(image, edge_feather=0)
+        self.assertEqual(len(state["ps_seg_cache"]), 1)
+        self.assertIs(next(iter(state["ps_seg_cache"].values())), base_mask)
+        self.assertEqual(soft.shape, base_mask.shape)
+        self.assertEqual(softer.shape, base_mask.shape)
+        self.assertFalse(np.array_equal(soft, softer))
+
+    def test_zero_feather_returns_base_mask_without_extra_blur(self):
+        mask = np.zeros((16, 20), dtype=np.float32)
+        mask[4:12, 5:15] = 1.0
+
+        result = _feather_subject_mask(mask, 0)
+
+        self.assertIs(result, mask)
+
+    def test_segmentation_cache_invalidates_when_source_changes(self):
+        state = {
+            "ps_src_id": "source-1",
+            "ps_ai_applied": False,
+            "ps_seg_cache": {},
+        }
+        image = np.zeros((64, 80, 3), dtype=np.uint8)
+        params = dict(DEFAULTS)
+        mask_a = np.zeros((64, 80), dtype=np.float32)
+        mask_b = np.ones((64, 80), dtype=np.float32)
+
+        with patch("edit_studio.st.session_state", state), patch(
+            "edit_studio.segmentation_engine.predict_subject_mask",
+            side_effect=[mask_a, mask_b],
+        ) as predict:
+            first = _get_cached_mask(image, params, feather=3)
+            state["ps_src_id"] = "source-2"
+            second = _get_cached_mask(image, params, feather=3)
+
+        self.assertEqual(predict.call_count, 2)
+        self.assertIs(first, mask_a)
+        self.assertIs(second, mask_b)
 
 
 class ProStudioPreviewImageTests(unittest.TestCase):
