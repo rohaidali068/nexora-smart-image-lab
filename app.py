@@ -365,20 +365,20 @@ if "initialized" not in st.session_state:
 
 DEFAULTS = {
     "k_mode": config.SMART_MODE,
-    "k_strength": 60,
+    "k_strength": 62,
     "k_size": "2x Upscaling",
     "k_face": True,
     "k_face_light": 40,
     "k_hl": 50,
-    "k_viv": 50,
-    "k_clar": 60,
-    "k_ai": False,
+    "k_viv": 62,
+    "k_clar": 68,
+    "k_ai": True,
     "k_ai_model": DEFAULT_MODEL,
     "k_deblur": False,
     "k_gfpgan": False,
     "k_face_model": FACE_MODELS[0],
     "k_gfpgan_strength": 72,
-    "k_codeformer_fidelity": 70,
+    "k_codeformer_fidelity": 90,
 }
 for _k, _v in DEFAULTS.items():
     st.session_state.setdefault(_k, _v)
@@ -1003,7 +1003,7 @@ with st.sidebar:
         "Enable Real-ESRGAN AI",
         key="k_ai",
         disabled=(not AI_READY) or fast_selected,
-        help="Fast mode is OpenCV-only. Smart Auto (on blurry/low-res photos), Ultra HD & Pro AI use Real-ESRGAN.",
+        help="Enabled by default for every non-Fast enhancement mode. Turn off only if you want the OpenCV-only fallback.",
     )
     st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected)
 
@@ -1011,7 +1011,7 @@ with st.sidebar:
         "AI Deblurring (NAFNet)",
         key="k_deblur",
         disabled=(not AI_READY) or fast_selected,
-        help="Runs NAFNet ONNX deblurring before Real-ESRGAN when installed.",
+        help="For blurry photos, NEXORA automatically attempts NAFNet deblurring before Real-ESRGAN. Turn this on to request it even for softer images.",
     )
     if st.session_state.k_deblur and AI_READY and not fast_selected and not deblur_ready():
         st.warning("NAFNet model (deblurring_nafnet_2025may.onnx, ~92 MB) is missing.")
@@ -1130,11 +1130,31 @@ def run_enhancement(original, info, eff_scale, name, source_key):
         want_gfp = False if is_fast else bool(ss.k_gfpgan)
         use_gfp = want_gfp and face_model_ready(ss.k_face_model)
 
-        # Stage 1 runs when AI mode is selected, Smart Auto sees blur/low-res, or Stage 2 face AI is enabled
-        use_ai = False if is_fast else bool(
-            (ss.k_ai or is_ultra or is_pro_ai or is_smart_ai or is_portrait_ai or use_gfp) and ml_available()
+        # Balanced Remini-style workflow: every non-Fast mode uses the lightweight
+        # Real-ESRGAN model when enabled. Fast Enhancement remains OpenCV-only.
+        use_ai = False if is_fast else bool(ss.k_ai and ml_available())
+
+        # A blurry image should receive deblurring before super-resolution.
+        # NAFNet is downloaded only when needed; if unavailable, Real-ESRGAN and
+        # the OpenCV fallback still complete the enhancement.
+        want_deblur = False if is_fast else bool(
+            use_ai and (ss.k_deblur or info.get("blurry") or is_pro_ai)
         )
-        want_deblur = False if is_fast else bool(ss.k_deblur or is_pro_ai or (is_smart_ai and info.get("sharp", 200) < 60))
+        deblur_download_note = None
+        if want_deblur and not deblur_ready():
+            try:
+                step_slot.markdown(step_badge_html("Preparing NAFNet AI deblurring model..."), unsafe_allow_html=True)
+                download_deblur_model(
+                    progress=lambda frac: step_slot.markdown(
+                        step_badge_html("Downloading NAFNet deblurring model...", pct=frac),
+                        unsafe_allow_html=True,
+                    )
+                )
+            except Exception as deblur_exc:
+                deblur_download_note = (
+                    "NAFNet deblurring could not be prepared; Real-ESRGAN and natural "
+                    f"clarity enhancement will still run. Details: {deblur_exc}"
+                )
         use_deblur = want_deblur and deblur_ready()
 
         ai_meta_box = {}
@@ -1188,7 +1208,9 @@ def run_enhancement(original, info, eff_scale, name, source_key):
         )
 
         missing_notes = []
-        if want_deblur and not deblur_ready():
+        if deblur_download_note:
+            missing_notes.append(deblur_download_note)
+        elif want_deblur and not deblur_ready():
             missing_notes.append("NAFNet deblur model (deblurring_nafnet_2025may.onnx) is not installed.")
         if want_gfp and not face_model_ready(ss.k_face_model):
             missing_notes.append(f"Face model ({ss.k_face_model}) is not installed yet — click Download in the sidebar.")
