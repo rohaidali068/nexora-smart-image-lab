@@ -938,8 +938,85 @@ def _adaptive_ai_blend_strength(source):
     )
 
 
-def _blend_ai_with_source(ai, base, blend=AI_BLEND):
-    """Blend AI output with the upscaled source using a validated weight."""
+FACE_PROTECTION_BLEND = 0.55
+
+
+def _build_face_protection_mask(source, output_size=None, detections=None):
+    """Build a feathered mask around detected faces for conservative Stage 1 blending.
+
+    The mask is derived from the original input, then scaled to the final output
+    dimensions. It does not run face reconstruction or alter facial geometry.
+    """
+    if (
+        not isinstance(source, np.ndarray)
+        or source.ndim != 3
+        or source.shape[2] != 3
+        or source.size == 0
+        or source.dtype != np.uint8
+    ):
+        raise ValueError("Face-mask source must be a non-empty uint8 BGR image.")
+
+    src_h, src_w = source.shape[:2]
+    if output_size is None:
+        out_w, out_h = src_w, src_h
+    else:
+        if (
+            not isinstance(output_size, (tuple, list))
+            or len(output_size) != 2
+            or int(output_size[0]) < 1
+            or int(output_size[1]) < 1
+        ):
+            raise ValueError("Face-mask output_size must be (width, height) with positive dimensions.")
+        out_w, out_h = int(output_size[0]), int(output_size[1])
+
+    if detections is None:
+        detections = _detect_faces_with_landmarks(source)
+    if not detections:
+        return None, 0
+
+    sx, sy = out_w / float(src_w), out_h / float(src_h)
+    mask = np.zeros((out_h, out_w), dtype=np.uint8)
+    count = 0
+
+    for detection in detections:
+        try:
+            (x, y, width, height), _landmarks = detection
+            x, y, width, height = int(x), int(y), int(width), int(height)
+        except (TypeError, ValueError):
+            continue
+        if width < 2 or height < 2:
+            continue
+
+        center = (
+            int(round((x + width * 0.5) * sx)),
+            int(round((y + height * 0.5) * sy)),
+        )
+        # Expand beyond the detected face box to protect the jawline and nearby
+        # identity cues, while keeping the mask away from most surrounding detail.
+        axes = (
+            max(1, int(round(width * sx * 0.72))),
+            max(1, int(round(height * sy * 0.78))),
+        )
+        cv2.ellipse(mask, center, axes, 0, 0, 360, 255, -1, lineType=cv2.LINE_AA)
+        count += 1
+
+    if count == 0 or not np.any(mask):
+        return None, 0
+
+    # Feather boundaries so the protected region blends naturally into hair,
+    # neck, clothing, and background instead of creating a visible oval edge.
+    blur_side = min(31, min(out_h, out_w))
+    if blur_side % 2 == 0:
+        blur_side -= 1
+    if blur_side >= 3:
+        mask = cv2.GaussianBlur(mask, (blur_side, blur_side), 0)
+    return mask, count
+
+
+def _blend_ai_with_source(
+    ai, base, blend=AI_BLEND, face_mask=None, face_blend=FACE_PROTECTION_BLEND
+):
+    """Blend AI output with source; use a lower AI weight inside protected face regions."""
     if (
         not isinstance(ai, np.ndarray) or not isinstance(base, np.ndarray)
         or ai.ndim != 3 or base.ndim != 3
@@ -951,7 +1028,39 @@ def _blend_ai_with_source(ai, base, blend=AI_BLEND):
     if not np.isfinite(amount):
         raise ValueError("AI blend strength must be a finite number.")
     amount = float(np.clip(amount, 0.0, 1.0))
-    return cv2.addWeighted(ai, amount, base, 1.0 - amount, 0)
+
+    if face_mask is None:
+        return cv2.addWeighted(ai, amount, base, 1.0 - amount, 0)
+    if (
+        not isinstance(face_mask, np.ndarray)
+        or face_mask.ndim != 2
+        or face_mask.shape != ai.shape[:2]
+        or face_mask.dtype != np.uint8
+    ):
+        raise ValueError("Face protection mask must be a matching uint8 single-channel image.")
+
+    protected_amount = float(face_blend)
+    if not np.isfinite(protected_amount):
+        raise ValueError("Face blend strength must be a finite number.")
+    protected_amount = float(np.clip(protected_amount, 0.0, amount))
+
+    out = cv2.addWeighted(ai, amount, base, 1.0 - amount, 0)
+    points = cv2.findNonZero(face_mask)
+    if points is None:
+        return out
+
+    x, y, width, height = cv2.boundingRect(points)
+    mask_roi = face_mask[y:y + height, x:x + width].astype(np.float32) / 255.0
+    ai_weight = amount + (protected_amount - amount) * mask_roi
+    base_weight = 1.0 - ai_weight
+    blended_roi = cv2.blendLinear(
+        ai[y:y + height, x:x + width],
+        base[y:y + height, x:x + width],
+        ai_weight,
+        base_weight,
+    )
+    out[y:y + height, x:x + width] = blended_roi
+    return out
 
 def ml_upscale_detailed(
     bgr,
@@ -1035,9 +1144,31 @@ def ml_upscale_detailed(
 
     base = work if target == (w, h) else cv2.resize(work, target, interpolation=cv2.INTER_LANCZOS4)
     blend_strength = _adaptive_ai_blend_strength(work)
+
+    # Protect facial identity cues during ordinary Stage 1 enhancement. Detection
+    # runs on the original input, never on AI-generated pixels; when no face is
+    # confidently detected, the existing global blend remains unchanged.
+    face_protection_mask = None
+    stage1_faces_detected = 0
+    try:
+        face_protection_mask, stage1_faces_detected = _build_face_protection_mask(
+            bgr, output_size=target
+        )
+    except Exception:
+        # Face detection is an optional safety enhancement, not a reason to fail
+        # an otherwise valid image-restoration run.
+        face_protection_mask = None
+        stage1_faces_detected = 0
+
     out = np.ascontiguousarray(
-        _blend_ai_with_source(ai, base, blend=blend_strength)
+        _blend_ai_with_source(
+            ai,
+            base,
+            blend=blend_strength,
+            face_mask=face_protection_mask,
+        )
     )
+    del face_protection_mask
 
     # Measure pixel changes with OpenCV to avoid two full-size float32 copies.
     stage1_diff = float(np.mean(cv2.absdiff(out, base)))
@@ -1078,6 +1209,8 @@ def ml_upscale_detailed(
         "faces_restored": faces_restored,
         "gfpgan_note": face_note,
         "ai_blend": round(blend_strength, 3),
+        "stage1_faces_protected": stage1_faces_detected,
+        "stage1_face_blend": round(FACE_PROTECTION_BLEND, 3),
         "stage1_pixel_diff": round(stage1_diff, 2),
         "stage2_pixel_diff": round(face_diff, 2),
         "total_pixel_diff": round(total_diff, 2),
