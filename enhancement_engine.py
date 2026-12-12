@@ -14,7 +14,9 @@ import config
 
 
 def _pil_to_cv(img: Image.Image) -> np.ndarray:
-    return np.array(img.convert("RGB"))[:, :, ::-1].copy()
+    """Convert PIL RGB to a contiguous OpenCV BGR array with one output allocation."""
+    rgb = np.asarray(img.convert("RGB"))
+    return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
 def _cv_to_pil(bgr: np.ndarray) -> Image.Image:
@@ -27,11 +29,37 @@ def _blend(a, b, alpha):
 
 
 def _denoise(img, s):
+    """Adaptive denoising: cap expensive NLM work on large CPU-only images."""
+    s = float(np.clip(s, 0.0, 1.0))
     if s <= 0.02:
         return img
-    h = 3 + 7.5 * s
-    big = img.shape[0] * img.shape[1] > 750_000
-    template, search = (5, 11) if big else (7, 13)
+
+    h = 3.0 + 7.5 * s
+    height, width = img.shape[:2]
+    pixels = height * width
+
+    # NLM scales poorly with image area. Process a reduced copy on large
+    # images, then blend the result back to retain original high-frequency detail.
+    if pixels > 1_200_000:
+        max_side = 1280
+        ratio = max_side / float(max(height, width))
+        small = cv2.resize(
+            img,
+            (max(1, int(round(width * ratio))), max(1, int(round(height * ratio)))),
+            interpolation=cv2.INTER_AREA,
+        )
+        denoised = cv2.fastNlMeansDenoisingColored(
+            small, None, h, h, 5, 9
+        )
+        denoised = cv2.resize(
+            denoised, (width, height), interpolation=cv2.INTER_LINEAR
+        )
+        # A restrained blend avoids waxy textures and limits the change in
+        # detail caused by downsampling before denoising.
+        amount = float(np.clip(0.30 + 0.45 * s, 0.30, 0.75))
+        return cv2.addWeighted(img, 1.0 - amount, denoised, amount, 0)
+
+    template, search = (5, 11) if pixels > 750_000 else (7, 13)
     return cv2.fastNlMeansDenoisingColored(img, None, h, h, template, search)
 
 
@@ -184,8 +212,13 @@ def _enhance_faces(img, faces, smooth=0.05, sharp=0.35):
         k = max(3, (int(0.15 * max(w, h)) | 1))
         mask = cv2.GaussianBlur(mask, (k, k), 0)[:, :, None]
 
-        blended = roi.astype(np.float32) * (1 - mask) + enhanced.astype(np.float32) * mask
-        out[y0:y1, x0:x1] = np.clip(blended, 0, 255).astype(np.uint8)
+        # OpenCV performs the weighted blend without allocating two explicit
+        # full-size float32 ROI copies.
+        blended = cv2.blendLinear(
+            roi, enhanced, 1.0 - mask[:, :, 0], mask[:, :, 0]
+        )
+        out[y0:y1, x0:x1] = blended
+        del smoothed, enhanced, mask, blended
 
     return out, len(faces)
 
@@ -225,7 +258,8 @@ def _face_glow(img, amount, faces):
             cx, cy = x + w / 2.0, y + h * 0.85
             cv2.ellipse(region, (int(cx), int(cy)), (int(w * 0.95), int(h * 1.45)),
                         0, 0, 360, 1.0, -1)
-        k = max(3, int(0.12 * max(w, h)) | 1)
+        max_face_side = max(max(fw, fh) for (_, _, fw, fh) in faces)
+        k = max(3, int(0.12 * max_face_side) | 1)
         region = cv2.GaussianBlur(region, (k, k), 0)
         mask = mask * region
         strength = 1.0
@@ -269,7 +303,8 @@ def _face_light_after(img, amount, skin=None):
                 1.0,
                 -1,
             )
-        k = max(5, int(0.14 * max(w, h)) | 1)
+        max_face_side = max(max(fw, fh) for (_, _, fw, fh) in faces)
+        k = max(5, int(0.14 * max_face_side) | 1)
         region = cv2.GaussianBlur(region, (k, k), 0)
         mask = np.clip(0.75 * (skin * region) + 0.25 * skin, 0.0, 1.0)
     else:
@@ -525,18 +560,31 @@ def _finish(bgr, scale, clarity, highlights, vividness, skin=None, ai_used=False
     c = (float(np.clip(clarity, 0, 100)) / 100.0) * c_scale
 
     if c > 0.01:
+        # Keep the same multi-scale clarity treatment, but use in-place
+        # arithmetic where possible to reduce peak temporary-array memory.
         b1 = cv2.GaussianBlur(L, (0, 0), 0.85 * k)
         b2 = cv2.GaussianBlur(L, (0, 0), 2.1 * k)
         b3 = cv2.GaussianBlur(L, (0, 0), 5.0 * k)
-        detail = (0.75 * c) * (L - b1) + (0.45 * c) * (b1 - b2) + (0.22 * c) * (b2 - b3)
+        detail = L - b1
+        detail *= 0.75 * c
+        band = b1 - b2
+        band *= 0.45 * c
+        detail += band
+        del band
+        band = b2 - b3
+        band *= 0.22 * c
+        detail += band
+        del band, b1, b2, b3
         if skin is not None:
-            detail = detail * (1.0 - 0.65 * skin)
+            detail *= (1.0 - 0.65 * skin)
         out = L + detail
         ker = np.ones((3, 3), np.uint8)
-        lo = cv2.erode(L, ker) - 6.0
-        hi = cv2.dilate(L, ker) + 6.0
+        lo = cv2.erode(L, ker)
+        lo -= 6.0
+        hi = cv2.dilate(L, ker)
+        hi += 6.0
         L = np.minimum(np.maximum(out, lo), hi)
-        del b1, b2, b3, out, lo, hi
+        del detail, out, lo, hi
 
     hl = (float(np.clip(highlights, 0, 100)) / 100.0) * (0.60 if ai_used else 0.85)
     if hl > 0.01:
@@ -585,7 +633,9 @@ def _mode_fast(img, s, info=None):
     """Lightweight OpenCV-only fast enhancement (seconds on CPU, zero AI models)."""
     need = info["blur_need"] if info else _blur_need_quick(img)
     if info and info.get("noisy"):
-        img = cv2.bilateralFilter(img, 5, 22, 22)
+        # A small bilateral pass is intentionally retained for Fast mode;
+        # no NLM, AI model, or face cascade is introduced here.
+        img = cv2.bilateralFilter(img, 3, 18, 18)
     if info and info.get("cast"):
         img = _gray_world(img, 0.35)
     img = _auto_contrast(img, strength=0.40)
@@ -607,22 +657,68 @@ def _mode_hd(img, s, info=None):
     return _smart_sharpen(img, need, s)
 
 
-def _mode_ultra_hd(img, s, info=None):
-    if info and info.get("cast"):
+def _mode_ultra_hd(img, s, info=None, ai_will_run=False):
+    """Prepare clean input for AI, or provide a real OpenCV fallback when AI is unavailable."""
+    info = info or {}
+    if info.get("cast"):
         img = _gray_world(img, 0.35)
-    if info and info.get("dark"):
+    if info.get("dark"):
         img = _auto_brightness(img, target=126)
         img = _shadows_highlights(img, 0.22, 0.10)
+
+    if ai_will_run:
+        # Keep pre-AI processing restrained; let Real-ESRGAN recover texture.
+        return img
+
+    # OpenCV-only fallback: this must visibly improve the image even when
+    # ONNX Runtime or the model file is unavailable.
+    need = float(info.get("blur_need", _blur_need_quick(img)))
+    img = _denoise(img, 0.18 + 0.18 * s)
+    img = _auto_contrast(img, strength=0.38)
+    img = _clahe(img, 0.72 + 0.62 * s)
+    img = _smart_sharpen(img, need, s)
     return img
 
 
-def _mode_pro_ai(img, s, info=None):
-    if info and info.get("cast"):
+def _mode_pro_ai(img, s, info=None, ai_will_run=False):
+    """Professional AI pre-processing with a useful non-AI fallback."""
+    info = info or {}
+    if info.get("cast"):
         img = _gray_world(img, 0.35)
-    if info and info.get("dark"):
+    if info.get("dark"):
         img = _auto_brightness(img, target=126)
         img = _shadows_highlights(img, 0.22, 0.10)
+
+    if ai_will_run:
+        return img
+
+    # Stronger but edge-limited fallback; avoid pretending that it is AI.
+    need = float(info.get("blur_need", _blur_need_quick(img)))
+    img = _denoise(img, 0.24 + 0.20 * s)
+    img = _auto_contrast(img, strength=0.48)
+    img = _clahe(img, 0.82 + 0.68 * s)
+    img = _smart_sharpen(img, min(1.0, need + 0.18), s)
     return img
+
+
+def _mode_ai_fallback(img, s, info, mode):
+    """Apply natural local restoration when a requested AI model fails at runtime."""
+    info = info or {}
+    need = float(info.get("blur_need", _blur_need_quick(img)))
+    if mode == config.SMART_MODE:
+        img = _denoise(img, 0.16 + 0.16 * s)
+        if info.get("low_contrast"):
+            img = _auto_contrast(img, strength=0.40)
+        img = _auto_brightness(img)
+        img = _shadows_highlights(img, 0.28 + 0.25 * s, 0.10)
+        img = _clahe(img, 0.70 + 0.55 * s)
+        img = _vibrance(img, 0.16 + 0.18 * s)
+        return _smart_sharpen(img, need, s)
+    if mode == "Ultra HD Enhancement":
+        return _mode_ultra_hd(img, s, info, ai_will_run=False)
+    if mode == "Professional AI Restoration":
+        return _mode_pro_ai(img, s, info, ai_will_run=False)
+    return _smart_sharpen(img, need, s)
 
 
 def _mode_portrait(img, s, info=None):
@@ -715,7 +811,7 @@ def enhance_image(
     is_ai_mode = upscaler is not None and not is_fast
 
     if is_ai_mode and mode in ("Ultra HD Enhancement", "Professional AI Restoration"):
-        bgr = _MODE_FUNCTIONS[mode](bgr, s, info)
+        bgr = _MODE_FUNCTIONS[mode](bgr, s, info, ai_will_run=True)
     elif mode == config.SMART_MODE:
         bgr = _mode_smart(bgr, s, info, ai_will_run=is_ai_mode)
         clarity = clarity * (0.55 + 0.45 * info["blur_need"] + 0.15)
@@ -739,6 +835,10 @@ def enhance_image(
             ai_used = True
         except Exception as e:
             ai_error = str(e)
+            # The AI path intentionally uses light pre-processing. If model
+            # loading/inference fails, complete the enhancement with a genuine
+            # OpenCV restoration pass rather than returning a nearly unchanged image.
+            bgr = _mode_ai_fallback(bgr, s, info, mode)
             if scale > 1.001:
                 bgr = _upscale_classic(bgr, scale)
     elif scale > 1.001:

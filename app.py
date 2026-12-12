@@ -394,33 +394,51 @@ if st.session_state.k_face_model not in FACE_MODELS:
 
 
 def load_image(file) -> Image.Image:
-    img = Image.open(file)
-    fmt = (img.format or "").upper()
-    if fmt and fmt not in ("JPEG", "JPG", "PNG", "WEBP", "MPO"):
-        raise ValueError(f"Unsupported format ({fmt}). Please upload PNG, JPG, JPEG, or WEBP.")
-    img = ImageOps.exif_transpose(img).convert("RGB")
-    img.thumbnail((config.MAX_INPUT_SIDE, config.MAX_INPUT_SIDE), Image.LANCZOS)
-    return img
+    """Decode an upload with bounded dimensions before creating the RGB working copy."""
+    try:
+        file.seek(0)
+    except Exception:
+        pass
+
+    with Image.open(file) as source:
+        fmt = (source.format or "").upper()
+        if fmt and fmt not in ("JPEG", "JPG", "PNG", "WEBP", "MPO"):
+            raise ValueError(f"Unsupported format ({fmt}). Please upload PNG, JPG, JPEG, or WEBP.")
+
+        # JPEG draft mode asks Pillow's decoder for a smaller working image where supported.
+        # The thumbnail step also happens before RGB conversion to reduce peak RAM usage.
+        try:
+            source.draft("RGB", (config.MAX_INPUT_SIDE, config.MAX_INPUT_SIDE))
+        except Exception:
+            pass
+
+        img = ImageOps.exif_transpose(source)
+        img.thumbnail((config.MAX_INPUT_SIDE, config.MAX_INPUT_SIDE), Image.Resampling.LANCZOS)
+        return img.convert("RGB")
 
 
 def image_to_bytes(img: Image.Image, fmt: str = "PNG") -> bytes:
+    """Encode an image once without making an unnecessary RGB copy."""
     buf = io.BytesIO()
+    rgb = img if img.mode == "RGB" else img.convert("RGB")
     if fmt.upper() in ("JPG", "JPEG"):
-        img.convert("RGB").save(buf, "JPEG", quality=95, subsampling=0)
+        rgb.save(buf, "JPEG", quality=95, subsampling=0)
     else:
-        img.save(buf, "PNG", compress_level=1)
+        rgb.save(buf, "PNG", compress_level=1)
     return buf.getvalue()
 
 
 def to_data_uri(img: Image.Image, fmt: str = "JPEG", quality: int = 90) -> str:
     buf = io.BytesIO()
+    rgb = img if img.mode == "RGB" else img.convert("RGB")
     if fmt.upper() == "PNG":
-        img.convert("RGB").save(buf, "PNG", compress_level=1)
+        rgb.save(buf, "PNG", compress_level=1)
         mime = "image/png"
     else:
-        img.convert("RGB").save(buf, "JPEG", quality=quality, subsampling=0)
+        rgb.save(buf, "JPEG", quality=quality, subsampling=0)
         mime = "image/jpeg"
-    return f"data:{mime};base64," + base64.b64encode(buf.getvalue()).decode()
+    encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:{mime};base64,{encoded}"
 
 
 def target_scale(size_label, w, h):
@@ -453,13 +471,17 @@ def save_result(name, before, after, mode, scale):
     )
 
 
-@st.cache_data(show_spinner=False, max_entries=80)
+@st.cache_data(show_spinner=False, max_entries=24)
 def history_thumb(path_str, mtime):
-    im = Image.open(path_str)
-    im.draft("RGB", (700, 700))
-    im = im.convert("RGB")
-    im.thumbnail((640, 640), Image.LANCZOS)
-    return im
+    # Keep the thumbnail cache bounded: history can contain many high-resolution files.
+    with Image.open(path_str) as source:
+        try:
+            source.draft("RGB", (520, 520))
+        except Exception:
+            pass
+        im = source.convert("RGB")
+        im.thumbnail((480, 480), Image.Resampling.LANCZOS)
+        return im
 
 
 def apply_recommended():
@@ -890,12 +912,14 @@ input[type=range] { flex: 1; min-width: 120px; accent-color: #38bdf8; }
 
 def build_viewer(before: Image.Image, after: Image.Image):
     aw, ah = after.size
+    # The comparison viewer is a preview, not the export: cap embedded images to
+    # 1600px to reduce base64 HTML size and the memory held by Streamlit session state.
     a = after.copy()
-    a.thumbnail((2048, 2048), Image.LANCZOS)
+    a.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
     b = before.copy()
-    b.thumbnail((2048, 2048), Image.LANCZOS)
+    b.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
     if b.size != a.size:
-        b = b.resize(a.size, Image.LANCZOS)
+        b = b.resize(a.size, Image.Resampling.LANCZOS)
 
     max_w = int(min(1100, max(420, 740.0 * aw / max(1, ah))))
     html = (

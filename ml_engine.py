@@ -131,6 +131,12 @@ _lock = threading.RLock()
 _light_sessions = {}
 _heavy_sessions = OrderedDict()
 
+# Reuse small detector objects instead of rebuilding them for every image.
+_yunet_detector = None
+_yunet_detector_lock = threading.RLock()
+_haar_cascades = {}
+_haar_cascade_lock = threading.RLock()
+
 
 def _info(model_name=None):
     return MODELS.get(model_name, MODELS[DEFAULT_MODEL])
@@ -381,13 +387,31 @@ def download_face_model(face_model: str = "GFPGAN v1.4", progress=None):
 # Memory-Safe Session Cache (max 1 heavy >30 MB model in RAM at once)
 # ----------------------------------------------------------------------
 def _build_ort_session(model_path_str: str):
+    """Build a CPU-friendly ONNX session without oversubscribing small laptops."""
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = max(1, min(4, os.cpu_count() or 2))
+    cpu_count = os.cpu_count() or 2
+
+    # The target laptop is a low-core CPU. Two intra-op workers are a safer
+    # default than allowing several ONNX workers to compete with OpenCV.
+    opts.intra_op_num_threads = max(1, min(2, cpu_count))
     opts.inter_op_num_threads = 1
+    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     opts.enable_mem_pattern = True
     opts.enable_cpu_mem_arena = True
-    return ort.InferenceSession(model_path_str, sess_options=opts, providers=_available_providers())
+
+    # Prevent idle ONNX workers from continuously spinning and consuming CPU.
+    try:
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
+    except Exception:
+        pass
+
+    return ort.InferenceSession(
+        model_path_str,
+        sess_options=opts,
+        providers=_available_providers(),
+    )
 
 
 def _get_cached_session(model_path_str: str, heavy: bool):
@@ -541,13 +565,22 @@ def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
 # Tiled Real-ESRGAN Super-Resolution
 # ----------------------------------------------------------------------
 def _run_tile(session, tile_bgr):
+    """Run one Real-ESRGAN tile with fewer intermediate allocations."""
     rgb = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2RGB)
-    x = np.transpose(rgb.astype(np.float32) / 255.0, (2, 0, 1))[None, ...]
+    x = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None, ...], dtype=np.float32)
+    x *= (1.0 / 255.0)
+
     inp_name = session.get_inputs()[0].name
     out_name = session.get_outputs()[0].name
-    out = session.run([out_name], {inp_name: x})[0]
-    out = np.nan_to_num(out[0].transpose(1, 2, 0), nan=0.0, posinf=1.0, neginf=0.0)
-    out = (np.clip(out, 0.0, 1.0) * 255.0).round().astype(np.uint8)
+    result = session.run([out_name], {inp_name: x})[0]
+
+    del x, rgb
+    result = result[0].transpose(1, 2, 0)
+    np.nan_to_num(result, copy=False, nan=0.0, posinf=1.0, neginf=0.0)
+    np.clip(result, 0.0, 1.0, out=result)
+    result *= 255.0
+    out = np.rint(result).astype(np.uint8)
+    del result
     return cv2.cvtColor(out, cv2.COLOR_RGB2BGR)
 
 
@@ -598,10 +631,15 @@ def _detect_faces_with_landmarks(bgr):
     sh, sw = small.shape[:2]
 
     try:
+        global _yunet_detector
         yunet_path = download_yunet_model()
-        detector = cv2.FaceDetectorYN.create(str(yunet_path), "", (sw, sh), 0.45, 0.30, 5000)
-        detector.setInputSize((sw, sh))
-        _, raw_faces = detector.detect(small)
+        with _yunet_detector_lock:
+            if _yunet_detector is None:
+                _yunet_detector = cv2.FaceDetectorYN.create(
+                    str(yunet_path), "", (sw, sh), 0.45, 0.30, 5000
+                )
+            _yunet_detector.setInputSize((sw, sh))
+            _, raw_faces = _yunet_detector.detect(small)
         if raw_faces is not None and len(raw_faces) > 0:
             results = []
             for row in raw_faces:
@@ -625,7 +663,11 @@ def _detect_faces_with_landmarks(bgr):
             "haarcascade_frontalface_alt2.xml",
             "haarcascade_frontalface_alt.xml",
         ):
-            cascade = cv2.CascadeClassifier(cv2.data.haarcascades + cname)
+            with _haar_cascade_lock:
+                cascade = _haar_cascades.get(cname)
+                if cascade is None:
+                    cascade = cv2.CascadeClassifier(cv2.data.haarcascades + cname)
+                    _haar_cascades[cname] = cascade
             if cascade.empty():
                 continue
             found = cascade.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=neighbors, minSize=min_sz)
@@ -702,11 +744,39 @@ def _restore_faces_stage2(bgr, face_model="GFPGAN v1.4", blend_strength=FACE_BLE
         pred_bgr = cv2.cvtColor((pred * 255.0).round().astype(np.uint8), cv2.COLOR_RGB2BGR)
 
         if landmarks is not None and M is not None:
+            # Warp only the transformed face bounds, not a full-resolution
+            # frame-sized face and mask. This substantially lowers peak RAM.
             M_inv = cv2.invertAffineTransform(M)
-            warped_face = cv2.warpAffine(pred_bgr, M_inv, (W, H), flags=cv2.INTER_LANCZOS4)
-            warped_mask = cv2.warpAffine(mask_512, M_inv, (W, H), flags=cv2.INTER_LINEAR)[:, :, None]
-            blended = out_img.astype(np.float32) * (1.0 - warped_mask) + warped_face.astype(np.float32) * warped_mask
-            out_img = np.clip(blended, 0, 255).astype(np.uint8)
+            corners = np.array(
+                [[[0.0, 0.0], [511.0, 0.0], [511.0, 511.0], [0.0, 511.0]]],
+                dtype=np.float32,
+            )
+            dst_corners = cv2.transform(corners, M_inv)[0]
+            rx0 = max(0, int(np.floor(dst_corners[:, 0].min())))
+            ry0 = max(0, int(np.floor(dst_corners[:, 1].min())))
+            rx1 = min(W, int(np.ceil(dst_corners[:, 0].max())) + 1)
+            ry1 = min(H, int(np.ceil(dst_corners[:, 1].max())) + 1)
+
+            if rx1 > rx0 and ry1 > ry0:
+                local_M = M_inv.copy()
+                local_M[0, 2] -= rx0
+                local_M[1, 2] -= ry0
+                roi_size = (rx1 - rx0, ry1 - ry0)
+                warped_face = cv2.warpAffine(
+                    pred_bgr, local_M, roi_size,
+                    flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT,
+                )
+                warped_mask = cv2.warpAffine(
+                    mask_512, local_M, roi_size,
+                    flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+                )
+                np.clip(warped_mask, 0.0, 1.0, out=warped_mask)
+                roi = out_img[ry0:ry1, rx0:rx1]
+                blended_roi = cv2.blendLinear(
+                    roi, warped_face, 1.0 - warped_mask, warped_mask
+                )
+                out_img[ry0:ry1, rx0:rx1] = blended_roi
+                del warped_face, warped_mask, blended_roi
         else:
             pred_roi = cv2.resize(pred_bgr, (roi.shape[1], roi.shape[0]), interpolation=cv2.INTER_LANCZOS4)
             em = np.zeros(roi.shape[:2], dtype=np.float32)
@@ -717,9 +787,10 @@ def _restore_faces_stage2(bgr, face_model="GFPGAN v1.4", blend_strength=FACE_BLE
                 0, 0, 360, blend_cap, -1,
             )
             k = max(5, (int(0.20 * max(roi.shape[:2])) | 1))
-            em = cv2.GaussianBlur(em, (k, k), 0)[:, :, None]
-            blended = roi.astype(np.float32) * (1.0 - em) + pred_roi.astype(np.float32) * em
-            out_img[y0:y1, x0:x1] = np.clip(blended, 0, 255).astype(np.uint8)
+            em = cv2.GaussianBlur(em, (k, k), 0)
+            blended_roi = cv2.blendLinear(roi, pred_roi, 1.0 - em, em)
+            out_img[y0:y1, x0:x1] = blended_roi
+            del pred_roi, em, blended_roi
 
         restored_count += 1
 
@@ -800,8 +871,8 @@ def ml_upscale_detailed(
     base = work if target == (w, h) else cv2.resize(work, target, interpolation=cv2.INTER_LANCZOS4)
     out = np.ascontiguousarray(cv2.addWeighted(ai, AI_BLEND, base, 1.0 - AI_BLEND, 0))
 
-    # Measure Stage 1 pixel change against resized base
-    stage1_diff = float(np.mean(np.abs(out.astype(np.float32) - base.astype(np.float32))))
+    # Measure pixel changes with OpenCV to avoid two full-size float32 copies.
+    stage1_diff = float(np.mean(cv2.absdiff(out, base)))
 
     faces_detected = 0
     faces_restored = 0
@@ -817,14 +888,14 @@ def ml_upscale_detailed(
                 fidelity=fidelity,
             )
             if faces_restored > 0:
-                face_diff = float(np.mean(np.abs(out.astype(np.float32) - pre_face.astype(np.float32))))
+                face_diff = float(np.mean(cv2.absdiff(out, pre_face)))
             elif faces_detected == 0:
                 face_note = "No clear face detected for Stage 2 face restoration; Stage 1 Real-ESRGAN applied."
         else:
             fname = CODEFORMER_MODEL["file"] if "CodeFormer" in (face_model or "") else GFPGAN_MODEL["file"]
             face_note = f"Face restoration model ({fname}) is not installed in models/; Stage 1 completed without Stage 2."
 
-    total_diff = float(np.mean(np.abs(out.astype(np.float32) - base.astype(np.float32))))
+    total_diff = float(np.mean(cv2.absdiff(out, base)))
 
     del restored, ai, base, work
     gc.collect()
