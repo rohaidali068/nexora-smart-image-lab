@@ -20,6 +20,7 @@ from edit_studio import (
     _reset_param_values,
     image_download_factory,
     apply_adjustments,
+    _cached_measurement,
 )
 
 from ml_engine import (
@@ -398,6 +399,35 @@ class ProStudioPreviewMemoryTests(unittest.TestCase):
 
         self.assertTrue(result.flags["C_CONTIGUOUS"])
         np.testing.assert_array_equal(result, image)
+
+
+class ProStudioMeasurementCacheTests(unittest.TestCase):
+    def test_measurement_is_reused_for_unchanged_signature(self):
+        state = {}
+        image = np.zeros((8, 10, 3), dtype=np.uint8)
+        expected = {"Brightness": 100.0}
+
+        with patch("edit_studio.measure", return_value=expected) as measure_mock:
+            first = _cached_measurement(state, image, "same-settings")
+            second = _cached_measurement(state, image, "same-settings")
+
+        self.assertIs(first, expected)
+        self.assertIs(second, expected)
+        measure_mock.assert_called_once_with(image)
+
+    def test_measurement_recomputes_when_signature_changes(self):
+        state = {}
+        image = np.zeros((8, 10, 3), dtype=np.uint8)
+        first_value = {"Brightness": 100.0}
+        second_value = {"Brightness": 120.0}
+
+        with patch("edit_studio.measure", side_effect=[first_value, second_value]) as measure_mock:
+            first = _cached_measurement(state, image, "settings-a")
+            second = _cached_measurement(state, image, "settings-b")
+
+        self.assertIs(first, first_value)
+        self.assertIs(second, second_value)
+        self.assertEqual(measure_mock.call_count, 2)
 
 
 class ProStudioDeferredDownloadTests(unittest.TestCase):
