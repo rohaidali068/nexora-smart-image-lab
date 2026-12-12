@@ -21,6 +21,7 @@ from edit_studio import (
     image_download_factory,
     apply_adjustments,
     _cached_measurement,
+    _cached_studio_preview,
 )
 
 from ml_engine import (
@@ -428,6 +429,62 @@ class ProStudioMeasurementCacheTests(unittest.TestCase):
         self.assertIs(first, first_value)
         self.assertIs(second, second_value)
         self.assertEqual(measure_mock.call_count, 2)
+
+
+class ProStudioPreviewCacheTests(unittest.TestCase):
+    def test_preview_is_reused_when_inputs_are_unchanged(self):
+        state = {"ps_src_id": "upload-1"}
+        base = np.zeros((12, 16, 3), dtype=np.uint8)
+        params = dict(DEFAULTS)
+        expected = np.full((12, 16, 3), 80, dtype=np.uint8)
+
+        with patch("edit_studio.apply_studio_pipeline", return_value=expected) as pipeline:
+            first = _cached_studio_preview(state, base, params)
+            second = _cached_studio_preview(state, base, params)
+
+        self.assertIs(first, expected)
+        self.assertIs(second, expected)
+        pipeline.assert_called_once_with(base, params, tag="prev")
+
+    def test_preview_recomputes_when_edit_parameters_change(self):
+        state = {"ps_src_id": "upload-1"}
+        base = np.zeros((12, 16, 3), dtype=np.uint8)
+        first_params = dict(DEFAULTS)
+        second_params = dict(DEFAULTS)
+        second_params["brightness"] = 25
+        first_image = np.zeros((12, 16, 3), dtype=np.uint8)
+        second_image = np.full((12, 16, 3), 25, dtype=np.uint8)
+
+        with patch(
+            "edit_studio.apply_studio_pipeline",
+            side_effect=[first_image, second_image],
+        ) as pipeline:
+            first = _cached_studio_preview(state, base, first_params)
+            second = _cached_studio_preview(state, base, second_params)
+
+        self.assertIs(first, first_image)
+        self.assertIs(second, second_image)
+        self.assertEqual(pipeline.call_count, 2)
+        self.assertEqual(state["ps_preview_cache"]["image"] is second_image, True)
+
+    def test_preview_cache_is_bounded_to_one_result(self):
+        state = {"ps_src_id": "upload-1"}
+        base = np.zeros((12, 16, 3), dtype=np.uint8)
+        params = dict(DEFAULTS)
+        first_image = np.zeros((12, 16, 3), dtype=np.uint8)
+        second_image = np.ones((12, 16, 3), dtype=np.uint8)
+
+        with patch(
+            "edit_studio.apply_studio_pipeline",
+            side_effect=[first_image, second_image],
+        ):
+            _cached_studio_preview(state, base, params)
+            changed = dict(params)
+            changed["contrast"] = 20
+            _cached_studio_preview(state, base, changed)
+
+        self.assertIs(state["ps_preview_cache"]["image"], second_image)
+        self.assertEqual(len(state["ps_preview_cache"]), 2)
 
 
 class ProStudioDeferredDownloadTests(unittest.TestCase):
