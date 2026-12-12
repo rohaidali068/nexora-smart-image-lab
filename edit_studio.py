@@ -489,6 +489,11 @@ def _uploaded_content_signature(prefix, uploaded):
     digest = hashlib.sha256(uploaded.getbuffer()).hexdigest()
     return f"{prefix}:{uploaded.name}:{uploaded.size}:{digest}"
 
+def _clear_custom_background_state(state):
+    """Release a removed or unreadable custom background upload."""
+    state["ps_bg_custom_arr"] = None
+    state["ps_bg_custom_sig"] = None
+
 
 def _set_source(img, name, sig):
     ss = st.session_state
@@ -848,7 +853,11 @@ def _studio(viewer_builder=None):
                                             ss["ps_bg_custom_arr"] = np.array(bg_im)
                                             ss["ps_bg_custom_sig"] = csig
                                         except Exception as exc:
+                                            _clear_custom_background_state(ss)
                                             st.error(f"Could not read background image: {exc}")
+                                else:
+                                    # Do not keep applying a previous background after its upload is removed.
+                                    _clear_custom_background_state(ss)
                             for k in ("bg_rem_feather", "bg_rem_scale", "bg_rem_x", "bg_rem_y"):
                                 _render_tool_control(k)
 
