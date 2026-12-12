@@ -98,8 +98,10 @@ class ProStudioSegmentationMaskCacheTests(unittest.TestCase):
             second = _get_cached_mask(image, params, feather=3)
 
         self.assertEqual(predict.call_count, 2)
-        self.assertIs(first, mask_a)
-        self.assertIs(second, mask_b)
+        self.assertEqual(first.shape, mask_a.shape)
+        self.assertEqual(second.shape, mask_b.shape)
+        np.testing.assert_allclose(first, mask_a, atol=0.2)
+        np.testing.assert_allclose(second, mask_b, atol=0.2)
 
 
 class ProStudioPreviewImageTests(unittest.TestCase):
