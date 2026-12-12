@@ -22,6 +22,7 @@ from edit_studio import (
     apply_adjustments,
     _cached_measurement,
     _cached_studio_preview,
+    _clear_preview_caches,
 )
 
 from ml_engine import (
@@ -485,6 +486,43 @@ class ProStudioPreviewCacheTests(unittest.TestCase):
 
         self.assertIs(state["ps_preview_cache"]["image"], second_image)
         self.assertEqual(len(state["ps_preview_cache"]), 2)
+
+
+    def test_preview_recomputes_when_source_or_ai_base_changes(self):
+        state = {"ps_src_id": "source-a", "ps_ai_applied": False}
+        base = np.zeros((12, 16, 3), dtype=np.uint8)
+        params = dict(DEFAULTS)
+        original_preview = np.zeros((12, 16, 3), dtype=np.uint8)
+        ai_preview = np.ones((12, 16, 3), dtype=np.uint8)
+
+        with patch(
+            "edit_studio.apply_studio_pipeline",
+            side_effect=[original_preview, ai_preview, original_preview],
+        ) as pipeline:
+            first = _cached_studio_preview(state, base, params)
+            state["ps_ai_applied"] = True
+            second = _cached_studio_preview(state, base, params)
+            state["ps_src_id"] = "source-b"
+            third = _cached_studio_preview(state, base, params)
+
+        self.assertIs(first, original_preview)
+        self.assertIs(second, ai_preview)
+        self.assertIs(third, original_preview)
+        self.assertEqual(pipeline.call_count, 3)
+
+    def test_explicit_cache_cleanup_releases_preview_and_measurement(self):
+        preview = np.zeros((12, 16, 3), dtype=np.uint8)
+        state = {
+            "ps_preview_cache": {"signature": "old", "image": preview},
+            "ps_measurement_cache": {"signature": "old", "value": {"Brightness": 1}},
+            "unrelated_state": "keep",
+        }
+
+        _clear_preview_caches(state)
+
+        self.assertNotIn("ps_preview_cache", state)
+        self.assertNotIn("ps_measurement_cache", state)
+        self.assertEqual(state["unrelated_state"], "keep")
 
 
 class ProStudioDeferredDownloadTests(unittest.TestCase):
