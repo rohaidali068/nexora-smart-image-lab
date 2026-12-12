@@ -410,15 +410,23 @@ def load_image(file) -> Image.Image:
     return load_original_image(file)
 
 
-def image_to_bytes(img: Image.Image, fmt: str = "PNG") -> bytes:
-    """Encode an image once without making an unnecessary RGB copy."""
+def image_to_buffer(img: Image.Image, fmt: str = "PNG") -> io.BytesIO:
+    """Encode an image into a seekable buffer only when a download is requested."""
     buf = io.BytesIO()
     rgb = img if img.mode == "RGB" else img.convert("RGB")
     if fmt.upper() in ("JPG", "JPEG"):
         rgb.save(buf, "JPEG", quality=95, subsampling=0)
     else:
         rgb.save(buf, "PNG", compress_level=1)
-    return buf.getvalue()
+    buf.seek(0)
+    return buf
+
+
+def image_download_factory(img: Image.Image, fmt: str):
+    """Create Streamlit's zero-argument deferred download callback."""
+    def make_download():
+        return image_to_buffer(img, fmt)
+    return make_download
 
 
 def to_data_uri(img: Image.Image, fmt: str = "JPEG", quality: int = 90) -> str:
@@ -1248,9 +1256,6 @@ def run_enhancement(
         after_info = analyze_image(enhanced)
         save_result(name, original, enhanced, mode, eff_scale)
         viewer_html, viewer_h = build_viewer(original, enhanced)
-        png_bytes = image_to_bytes(enhanced, "PNG")
-        jpg_bytes = image_to_bytes(enhanced, "JPEG")
-
         ss.result = {
             "before": original,
             "after": enhanced,
@@ -1270,8 +1275,6 @@ def run_enhancement(
             "after_info": after_info,
             "viewer_html": viewer_html,
             "viewer_h": viewer_h,
-            "png": png_bytes,
-            "jpg": jpg_bytes,
         }
         ss.proc_sig = sig
         gc.collect()
@@ -1412,7 +1415,7 @@ with tab_enhance:
                 with d1:
                     st.download_button(
                         "⬇️ Download Full-Res PNG",
-                        data=res["png"],
+                        data=image_download_factory(res["after"], "PNG"),
                         file_name=f"{stem}_nexora.png",
                         mime="image/png",
                         type="primary",
@@ -1421,7 +1424,7 @@ with tab_enhance:
                 with d2:
                     st.download_button(
                         "⬇️ Download JPEG (High Quality)",
-                        data=res["jpg"],
+                        data=image_download_factory(res["after"], "JPEG"),
                         file_name=f"{stem}_nexora.jpg",
                         mime="image/jpeg",
                         use_container_width=True,
