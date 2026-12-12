@@ -1251,6 +1251,12 @@ def run_enhancement(original, info, eff_scale, name, source_key):
             "report": report,
             "ai_meta": ai_meta_box.get("meta"),
             "ai_requested": use_ai,
+            "ai_skipped_reason": (
+                "Image analysis found no blur, low-resolution, or compression issue requiring AI. "
+                "Smart Auto / Portrait used the lighter OpenCV workflow."
+                if (ss.k_ai and ml_available() and mode in (config.SMART_MODE, "Portrait Enhancement")
+                    and not (is_smart_ai or is_portrait_ai) else None
+            ),
             "missing_notes": missing_notes,
             "secs": time.time() - t0,
             "name": name,
@@ -1337,6 +1343,9 @@ with tab_enhance:
                 st.success("Your image has been successfully enhanced by NEXORA!")
                 rep = res["report"]
                 ai_meta = res.get("ai_meta")
+
+                if res.get("ai_skipped_reason"):
+                    st.info(res["ai_skipped_reason"])
 
                 if res.get("ai_requested"):
                     if rep["ai_used"] and ai_meta:
