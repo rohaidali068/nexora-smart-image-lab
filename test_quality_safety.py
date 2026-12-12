@@ -95,6 +95,24 @@ class RestorationCleanupRegressionTests(unittest.TestCase):
         self.assertEqual(metadata["output_size"], (8, 8))
         self.assertIn("ai_blend", metadata)
 
+    def test_large_source_reaches_tiled_inference_without_model_side_downscale(self):
+        # The default model's former max_side was 1024px. Adaptive tiles must
+        # now process this 1600px source directly rather than shrinking it first.
+        source = np.full((1200, 1600, 3), 80, dtype=np.uint8)
+        restored = np.full_like(source, 120)
+
+        with patch("ml_engine._get_session", return_value=object()), patch(
+            "ml_engine._run_tiled", return_value=restored.copy()
+        ) as run_tiled, patch(
+            "ml_engine._build_face_protection_mask", return_value=(None, 0)
+        ):
+            output, metadata = ml_upscale_detailed(source, scale=1.0)
+
+        self.assertEqual(run_tiled.call_args.args[1].shape, source.shape)
+        self.assertEqual(run_tiled.call_args.kwargs["output_size"], (1600, 1200))
+        self.assertEqual(output.shape, source.shape)
+        self.assertEqual(metadata["orig_size"], (1600, 1200))
+
 
 
 
