@@ -867,8 +867,22 @@ def enhance_image(
             bgr = _mode_ai_fallback(bgr, s, info, mode)
             if scale > 1.001:
                 bgr = _upscale_classic(bgr, scale)
+            elif scale < 0.999:
+                height, width = bgr.shape[:2]
+                bgr = cv2.resize(
+                    bgr,
+                    (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+                    interpolation=cv2.INTER_AREA,
+                )
     elif scale > 1.001:
         bgr = _upscale_classic(bgr, scale)
+    elif scale < 0.999:
+        height, width = bgr.shape[:2]
+        bgr = cv2.resize(
+            bgr,
+            (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
 
     # Post-AI polish uses restrained tone, colour and edge adjustments.
     # Face reconstruction is not performed here, but AI super-resolution can
