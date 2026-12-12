@@ -400,13 +400,46 @@ def _coerce(key, value):
     return float(round(v, 3)) if isinstance(default, float) else int(round(v))
 
 
+def _saved_params(state):
+    """Return durable edit settings that survive conditional widget unmounts."""
+    saved = state.get("ps_saved_params")
+    if not isinstance(saved, dict):
+        saved = dict(DEFAULTS)
+        state["ps_saved_params"] = saved
+    else:
+        for key, value in DEFAULTS.items():
+            saved.setdefault(key, value)
+    return saved
+
+
+def _persist_param_value(state, key, value):
+    """Persist one control value independently of its Streamlit widget key."""
+    if key not in DEFAULTS:
+        raise KeyError(f"Unknown Pro Studio parameter: {key}")
+    _saved_params(state)[key] = _coerce(key, value)
+
+
+def _persist_param(key):
+    state = st.session_state
+    _persist_param_value(state, key, state.get("ps_" + key, DEFAULTS[key]))
+
+
 def _set_params(params):
+    state = st.session_state
+    saved = _saved_params(state)
     for k in DEFAULTS:
-        st.session_state["ps_" + k] = _coerce(k, params.get(k, DEFAULTS[k]))
+        value = _coerce(k, params.get(k, DEFAULTS[k]))
+        state["ps_" + k] = value
+        saved[k] = value
 
 
 def current_params():
-    return {k: _coerce(k, st.session_state.get("ps_" + k, DEFAULTS[k])) for k in DEFAULTS}
+    state = st.session_state
+    saved = _saved_params(state)
+    return {
+        k: _coerce(k, state.get("ps_" + k, saved.get(k, DEFAULTS[k])))
+        for k in DEFAULTS
+    }
 
 
 def _track_history(params):
@@ -444,8 +477,11 @@ def _redo():
 
 
 def _reset_keys(keys):
+    state = st.session_state
+    saved = _saved_params(state)
     for k in keys:
-        st.session_state["ps_" + k] = DEFAULTS[k]
+        state["ps_" + k] = DEFAULTS[k]
+        saved[k] = DEFAULTS[k]
 
 
 def _reset_all():
@@ -540,13 +576,27 @@ def _clear_source():
 
 def _render_tool_control(key):
     _, label, lo, hi, default, step, help_txt = META[key]
+    state = st.session_state
     wkey = "ps_" + key
+    saved = _saved_params(state)
+    # Streamlit removes widget state when a conditional tool panel is hidden.
+    # Restore its last value from durable Pro Studio state before recreating it.
+    if wkey not in state:
+        state[wkey] = saved.get(key, default)
+    callback = _persist_param
+    callback_args = (key,)
     if isinstance(default, bool):
-        st.toggle(label, key=wkey, help=help_txt)
+        st.toggle(label, key=wkey, help=help_txt, on_change=callback, args=callback_args)
     elif key == "rotate":
-        st.select_slider(label, options=[0, 90, 180, 270], key=wkey, help=help_txt)
+        st.select_slider(
+            label, options=[0, 90, 180, 270], key=wkey, help=help_txt,
+            on_change=callback, args=callback_args,
+        )
     else:
-        st.slider(label, min_value=lo, max_value=hi, step=step, key=wkey, help=help_txt)
+        st.slider(
+            label, min_value=lo, max_value=hi, step=step, key=wkey,
+            help=help_txt, on_change=callback, args=callback_args,
+        )
 
 
 def _tool_modified(keys):
@@ -970,6 +1020,8 @@ def _studio(viewer_builder=None):
                             type="primary",
                             use_container_width=True,
                         ):
+                            # Keep every current control value before the panel unmounts.
+                            ss["ps_saved_params"].update(current_params())
                             ss["ps_active_tool"] = None
                             st.rerun()
 
