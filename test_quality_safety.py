@@ -8,6 +8,7 @@ import unittest
 
 import numpy as np
 import cv2
+from PIL import Image
 
 from edit_studio import (
     DEFAULTS,
@@ -24,6 +25,7 @@ from edit_studio import (
     _cached_studio_preview,
     _clear_preview_caches,
     _cache_small_array,
+    _make_preview_image,
 )
 
 from ml_engine import (
@@ -38,6 +40,26 @@ from ml_engine import (
 )
 
 from unittest.mock import patch
+
+
+class ProStudioPreviewImageTests(unittest.TestCase):
+    def test_preview_is_bounded_without_mutating_original(self):
+        original = Image.new("RGB", (2400, 1200), (20, 40, 60))
+        original_size = original.size
+
+        preview = _make_preview_image(original, max_side=1000)
+
+        self.assertEqual(preview.size, (1000, 500))
+        self.assertEqual(original.size, original_size)
+        self.assertEqual(original.getpixel((0, 0)), (20, 40, 60))
+
+    def test_small_image_keeps_its_original_dimensions(self):
+        original = Image.new("RGB", (320, 240), (10, 20, 30))
+
+        preview = _make_preview_image(original, max_side=1000)
+
+        self.assertEqual(preview.size, original.size)
+        self.assertEqual(preview.getpixel((0, 0)), original.getpixel((0, 0)))
 
 
 class ProStudioBoundedArrayCacheTests(unittest.TestCase):
