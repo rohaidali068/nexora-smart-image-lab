@@ -19,6 +19,7 @@ from edit_studio import (
     _set_param_values,
     _reset_param_values,
     image_download_factory,
+    apply_adjustments,
 )
 
 from ml_engine import (
@@ -381,6 +382,23 @@ class ProStudioParameterPersistenceTests(unittest.TestCase):
         self.assertEqual(params["brightness"], 40)
         self.assertEqual(params["contrast"], DEFAULTS["contrast"])
         self.assertEqual(params["sharpness"], 35)
+
+class ProStudioPreviewMemoryTests(unittest.TestCase):
+    def test_unchanged_contiguous_preview_reuses_input_array(self):
+        image = np.zeros((24, 32, 3), dtype=np.uint8)
+        result = apply_adjustments(image, DEFAULTS)
+        self.assertIs(result, image)
+
+    def test_unchanged_noncontiguous_preview_returns_contiguous_array(self):
+        source = np.zeros((24, 64, 3), dtype=np.uint8)
+        image = source[:, ::2, :]
+        self.assertFalse(image.flags["C_CONTIGUOUS"])
+
+        result = apply_adjustments(image, DEFAULTS)
+
+        self.assertTrue(result.flags["C_CONTIGUOUS"])
+        np.testing.assert_array_equal(result, image)
+
 
 class ProStudioDeferredDownloadTests(unittest.TestCase):
     def test_image_encoding_waits_until_download_callback_runs(self):
