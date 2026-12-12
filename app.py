@@ -1255,7 +1255,7 @@ def run_enhancement(original, info, eff_scale, name, source_key):
                 "Image analysis found no blur, low-resolution, or compression issue requiring AI. "
                 "Smart Auto / Portrait used the lighter OpenCV workflow."
                 if (ss.k_ai and ml_available() and mode in (config.SMART_MODE, "Portrait Enhancement")
-                    and not (is_smart_ai or is_portrait_ai) else None
+                    and not (is_smart_ai or is_portrait_ai)) else None
             ),
             "missing_notes": missing_notes,
             "secs": time.time() - t0,
