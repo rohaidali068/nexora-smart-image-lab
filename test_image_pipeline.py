@@ -4,6 +4,7 @@ import unittest
 
 from PIL import Image
 
+import config
 from image_pipeline import (
     create_preview_image,
     create_processing_image,
@@ -27,7 +28,7 @@ class ImagePipelinePreparationTests(unittest.TestCase):
         original = Image.new("RGB", (2400, 1600), (10, 20, 30))
         preview = create_preview_image(original)
 
-        self.assertLessEqual(max(preview.size), 720)
+        self.assertLessEqual(max(preview.size), config.PREVIEW_MAX_SIDE)
         self.assertAlmostEqual(preview.width / preview.height, 1.5, places=2)
         self.assertEqual(original.size, (2400, 1600))
 
@@ -35,7 +36,7 @@ class ImagePipelinePreparationTests(unittest.TestCase):
         original = Image.new("RGB", (2400, 1600), (40, 50, 60))
         processing = create_processing_image(original)
 
-        self.assertLessEqual(max(processing.size), 1280)
+        self.assertLessEqual(max(processing.size), config.PROCESSING_MAX_SIDE)
         self.assertAlmostEqual(processing.width / processing.height, 1.5, places=2)
         self.assertEqual(original.size, (2400, 1600))
 
