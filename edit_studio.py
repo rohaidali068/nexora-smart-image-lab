@@ -101,6 +101,11 @@ def _cache_small_array(cache, key, value, max_pixels=CACHE_MAX_PIXELS):
             cache[key] = value
     return value
 
+
+def _make_preview_image(image, max_side=PREVIEW_SIDE):
+    """Create a bounded preview without first duplicating the full-resolution PIL image."""
+    return ImageOps.contain(image, (int(max_side), int(max_side)), method=Image.LANCZOS)
+
 BG_CHOICE_OPTIONS = (
     ["Transparent (PNG)"]
     + list(segmentation_engine.SOLID_BG_PRESETS.keys())
@@ -586,8 +591,7 @@ def _reset_all():
         ss["ps_ai_note"] = None
         ss["ps_base_full"] = ss.get("ps_orig")
         if ss.get("ps_orig") is not None:
-            prev = ss["ps_orig"].copy()
-            prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+            prev = _make_preview_image(ss["ps_orig"])
             ss["ps_prev_arr"] = np.array(prev)
     ss["ps_export"] = None
     _clear_preview_caches(ss)
@@ -634,8 +638,7 @@ def _set_source(img, name, sig):
     ss["ps_ai_applied"] = False
     ss["ps_ai_meta"] = None
     ss["ps_ai_note"] = None
-    prev = rgb_img.copy()
-    prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+    prev = _make_preview_image(rgb_img)
     ss["ps_prev_arr"] = np.array(prev)
     ss["ps_name"] = name
     ss["ps_src_id"] = sig
@@ -746,8 +749,7 @@ def _run_studio_ai(scale_label, model_name, use_deblur, use_gfpgan, gfp_strength
         ss["ps_base_full"] = out_pil
         ss["ps_ai_applied"] = True
         ss["ps_ai_meta"] = meta
-        prev = out_pil.copy()
-        prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+        prev = _make_preview_image(out_pil)
         ss["ps_prev_arr"] = np.array(prev)
         ss["ps_cache"] = {}
         ss["ps_seg_cache"] = {}
@@ -1096,8 +1098,7 @@ def _studio(viewer_builder=None):
                                 ss["ps_ai_meta"] = None
                                 ss["ps_ai_note"] = None
                                 ss["ps_base_full"] = ss["ps_orig"]
-                                prev = ss["ps_orig"].copy()
-                                prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+                                prev = _make_preview_image(ss["ps_orig"])
                                 ss["ps_prev_arr"] = np.array(prev)
                                 ss["ps_cache"] = {}
                                 ss["ps_seg_cache"] = {}
