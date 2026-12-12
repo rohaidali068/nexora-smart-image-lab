@@ -848,7 +848,7 @@ def _studio(viewer_builder=None):
             else:
                 st.download_button(
                     f"⬇️ Download {exp['fmt']} ({exp['size'][0]} × {exp['size'][1]})",
-                    data=exp["data"],
+                    data=image_download_factory(exp["array"], exp["fmt"], quality),
                     file_name=exp["name"],
                     mime=exp["mime"],
                     type="primary",
