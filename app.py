@@ -905,16 +905,29 @@ input[type=range] { flex: 1; min-width: 120px; accent-color: #38bdf8; }
 """
 
 
+def _viewer_preview(img: Image.Image, max_side: int = 1600) -> Image.Image:
+    """Return a bounded viewer image without first copying the full-resolution source."""
+    width, height = img.size
+    longest = max(width, height)
+    if longest <= max_side:
+        return img
+
+    ratio = max_side / float(longest)
+    target = (
+        max(1, int(round(width * ratio))),
+        max(1, int(round(height * ratio))),
+    )
+    return img.resize(target, Image.Resampling.LANCZOS)
+
+
 def build_viewer(before: Image.Image, after: Image.Image):
     aw, ah = after.size
-    # The comparison viewer is a preview, not the export: cap embedded images to
-    # 1600px to reduce base64 HTML size and the memory held by Streamlit session state.
-    a = after.copy()
-    a.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-    b = before.copy()
-    b.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-    if b.size != a.size:
-        b = b.resize(a.size, Image.Resampling.LANCZOS)
+    # Resize directly to the bounded preview dimensions. Avoid full-resolution
+    # .copy() allocations: the original and enhanced images remain untouched.
+    a = _viewer_preview(after)
+    b = before if before.size == a.size else before.resize(
+        a.size, Image.Resampling.LANCZOS
+    )
 
     max_w = int(min(1100, max(420, 740.0 * aw / max(1, ah))))
     html = (
