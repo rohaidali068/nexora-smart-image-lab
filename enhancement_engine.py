@@ -657,22 +657,68 @@ def _mode_hd(img, s, info=None):
     return _smart_sharpen(img, need, s)
 
 
-def _mode_ultra_hd(img, s, info=None):
-    if info and info.get("cast"):
+def _mode_ultra_hd(img, s, info=None, ai_will_run=False):
+    """Prepare clean input for AI, or provide a real OpenCV fallback when AI is unavailable."""
+    info = info or {}
+    if info.get("cast"):
         img = _gray_world(img, 0.35)
-    if info and info.get("dark"):
+    if info.get("dark"):
         img = _auto_brightness(img, target=126)
         img = _shadows_highlights(img, 0.22, 0.10)
+
+    if ai_will_run:
+        # Keep pre-AI processing restrained; let Real-ESRGAN recover texture.
+        return img
+
+    # OpenCV-only fallback: this must visibly improve the image even when
+    # ONNX Runtime or the model file is unavailable.
+    need = float(info.get("blur_need", _blur_need_quick(img)))
+    img = _denoise(img, 0.18 + 0.18 * s)
+    img = _auto_contrast(img, strength=0.38)
+    img = _clahe(img, 0.72 + 0.62 * s)
+    img = _smart_sharpen(img, need, s)
     return img
 
 
-def _mode_pro_ai(img, s, info=None):
-    if info and info.get("cast"):
+def _mode_pro_ai(img, s, info=None, ai_will_run=False):
+    """Professional AI pre-processing with a useful non-AI fallback."""
+    info = info or {}
+    if info.get("cast"):
         img = _gray_world(img, 0.35)
-    if info and info.get("dark"):
+    if info.get("dark"):
         img = _auto_brightness(img, target=126)
         img = _shadows_highlights(img, 0.22, 0.10)
+
+    if ai_will_run:
+        return img
+
+    # Stronger but edge-limited fallback; avoid pretending that it is AI.
+    need = float(info.get("blur_need", _blur_need_quick(img)))
+    img = _denoise(img, 0.24 + 0.20 * s)
+    img = _auto_contrast(img, strength=0.48)
+    img = _clahe(img, 0.82 + 0.68 * s)
+    img = _smart_sharpen(img, min(1.0, need + 0.18), s)
     return img
+
+
+def _mode_ai_fallback(img, s, info, mode):
+    """Apply natural local restoration when a requested AI model fails at runtime."""
+    info = info or {}
+    need = float(info.get("blur_need", _blur_need_quick(img)))
+    if mode == config.SMART_MODE:
+        img = _denoise(img, 0.16 + 0.16 * s)
+        if info.get("low_contrast"):
+            img = _auto_contrast(img, strength=0.40)
+        img = _auto_brightness(img)
+        img = _shadows_highlights(img, 0.28 + 0.25 * s, 0.10)
+        img = _clahe(img, 0.70 + 0.55 * s)
+        img = _vibrance(img, 0.16 + 0.18 * s)
+        return _smart_sharpen(img, need, s)
+    if mode == "Ultra HD Enhancement":
+        return _mode_ultra_hd(img, s, info, ai_will_run=False)
+    if mode == "Professional AI Restoration":
+        return _mode_pro_ai(img, s, info, ai_will_run=False)
+    return _smart_sharpen(img, need, s)
 
 
 def _mode_portrait(img, s, info=None):
@@ -765,7 +811,7 @@ def enhance_image(
     is_ai_mode = upscaler is not None and not is_fast
 
     if is_ai_mode and mode in ("Ultra HD Enhancement", "Professional AI Restoration"):
-        bgr = _MODE_FUNCTIONS[mode](bgr, s, info)
+        bgr = _MODE_FUNCTIONS[mode](bgr, s, info, ai_will_run=True)
     elif mode == config.SMART_MODE:
         bgr = _mode_smart(bgr, s, info, ai_will_run=is_ai_mode)
         clarity = clarity * (0.55 + 0.45 * info["blur_need"] + 0.15)
@@ -789,6 +835,10 @@ def enhance_image(
             ai_used = True
         except Exception as e:
             ai_error = str(e)
+            # The AI path intentionally uses light pre-processing. If model
+            # loading/inference fails, complete the enhancement with a genuine
+            # OpenCV restoration pass rather than returning a nearly unchanged image.
+            bgr = _mode_ai_fallback(bgr, s, info, mode)
             if scale > 1.001:
                 bgr = _upscale_classic(bgr, scale)
     elif scale > 1.001:
