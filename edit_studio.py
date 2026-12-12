@@ -1025,7 +1025,7 @@ def _studio(viewer_builder=None):
                                 ss["ps_active_tool"] = None
                                 st.rerun()
     
-            with st.expander("🗂️ Save / Load Studio Presets (.json)"):
+        with st.expander("🗂️ Save / Load Studio Presets (.json)"):
             st.download_button(
                 "💾 Save Preset (.json)",
                 data=json.dumps(params, indent=2),
