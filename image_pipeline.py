@@ -58,5 +58,5 @@ def create_preview_image(original: Image.Image) -> Image.Image:
 
 
 def create_processing_image(original: Image.Image) -> Image.Image:
-    """Create the bounded working copy used by the current enhancement pipeline."""
+    """Create the bounded copy used for analysis and non-AI enhancement."""
     return _bounded_copy(original, config.PROCESSING_MAX_SIDE)
