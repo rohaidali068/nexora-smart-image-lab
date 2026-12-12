@@ -387,10 +387,11 @@ def analyze_image(img):
     sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     blur_need = float(np.clip((250.0 - sharp) / 250.0, 0.0, 1.0))
 
-    cy0, cx0 = max(0, h // 2 - 360), max(0, w // 2 - 360)
-    patch_gray = cv2.cvtColor(bgr[cy0:cy0 + 720, cx0:cx0 + 720], cv2.COLOR_BGR2GRAY)
-    noise = _noise_sigma(patch_gray)
-    compression = _compression_artifacts(patch_gray)
+    # Use the full analysis-sized image rather than a center-only crop, so
+    # noise and blocking estimates represent more of the photo without
+    # allocating another full-resolution grayscale image.
+    noise = _noise_sigma(gray)
+    compression = _compression_artifacts(gray)
 
     brightness = float(L.mean())
     p1, p99 = np.percentile(L, (1, 99))
@@ -556,7 +557,7 @@ def _finish(bgr, scale, clarity, highlights, vividness, skin=None, ai_used=False
     L = lab[:, :, 0].astype(np.float32)
     k = math.sqrt(max(float(scale), 1.0))
 
-    c_scale = 0.45 if ai_used else 0.72
+    c_scale = 0.36 if ai_used else 0.72
     c = (float(np.clip(clarity, 0, 100)) / 100.0) * c_scale
 
     if c > 0.01:
@@ -740,7 +741,10 @@ def _remini_color_detail(img, info, strength):
     # A small final edge pass helps fine details read clearly after upscaling.
     # Keep the amount bounded to protect skin and avoid crunchy outlines.
     need = float(np.clip(info.get("blur_need", 0.35), 0.0, 1.0))
-    return _unsharp(img, 0.10 + 0.16 * need + 0.05 * s, 1.0)
+    # Keep AI finishing deliberately restrained: Real-ESRGAN has already
+    # synthesized edges, so a strong second sharpen can create halos and
+    # make skin texture look artificial. The user's clarity control remains active.
+    return _unsharp(img, 0.06 + 0.08 * need + 0.03 * s, 1.0)
 
 
 def _mode_portrait(img, s, info=None):
@@ -866,9 +870,9 @@ def enhance_image(
     elif scale > 1.001:
         bgr = _upscale_classic(bgr, scale)
 
-    # Post-AI Remini-inspired polish: natural tone, richer muted colours,
-    # gentle local contrast and restrained detail sharpening. No face synthesis
-    # is performed here, so facial geometry and identity remain untouched.
+    # Post-AI polish uses restrained tone, colour and edge adjustments.
+    # Face reconstruction is not performed here, but AI super-resolution can
+    # still synthesize or alter fine facial details; identity is not guaranteed.
     if ai_used:
         bgr = _shadows_highlights(bgr, 0.18 + 0.15 * s, 0.10)
         bgr = _remini_color_detail(bgr, info, s)
