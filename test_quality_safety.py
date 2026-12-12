@@ -9,6 +9,8 @@ import unittest
 import numpy as np
 import cv2
 
+from edit_studio import _clear_custom_background_state
+
 from ml_engine import (
     AI_BLEND,
     AI_BLEND_MIN,
@@ -290,6 +292,19 @@ class NAFNetSmallTileSafetyTests(unittest.TestCase):
         self.assertGreaterEqual(captured["shape"][2], 128)
         self.assertGreaterEqual(captured["shape"][3], 128)
 
+
+
+class CustomBackgroundUploadStateTests(unittest.TestCase):
+    def test_removed_custom_background_is_released(self):
+        state = {
+            "ps_bg_custom_arr": np.ones((8, 8, 3), dtype=np.uint8),
+            "ps_bg_custom_sig": "bg:old.png:123:old-digest",
+        }
+
+        _clear_custom_background_state(state)
+
+        self.assertIsNone(state["ps_bg_custom_arr"])
+        self.assertIsNone(state["ps_bg_custom_sig"])
 
 if __name__ == "__main__":
     unittest.main()
