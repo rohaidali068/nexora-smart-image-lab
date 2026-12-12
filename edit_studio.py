@@ -876,8 +876,9 @@ def _studio(viewer_builder=None):
                                 "Optional Portrait Face Care (GFPGAN)",
                                 value=False,
                                 key="ps_ai_gfpgan",
-                                help="Restores facial clarity & eyes while preserving original identity.",
+                                help="Optional facial reconstruction. It may alter facial features, skin texture or identity; leave OFF for strict face preservation.",
                             )
+                            st.caption("Strict face preservation: keep this option OFF. Super-resolution can run without face reconstruction.")
                             gfp_strength = st.slider(
                                 "GFPGAN Restoration Strength",
                                 20,

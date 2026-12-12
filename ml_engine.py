@@ -474,107 +474,178 @@ def _get_face_session(face_model: str = "GFPGAN v1.4"):
 # Tiled NAFNet AI Deblurring
 # ----------------------------------------------------------------------
 def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
+    """Run NAFNet without distorting the source aspect ratio."""
     if not isinstance(bgr, np.ndarray) or bgr.ndim != 3 or bgr.shape[2] != 3 or bgr.size == 0:
         raise ValueError("Expected a valid BGR image.")
 
     session = _get_deblur_session()
-    inp_meta = session.get_inputs()[0]
-    inp_name = inp_meta.name
-    out_name = session.get_outputs()[0].name
-    inp_shape = inp_meta.shape
-    fixed_hw = (
-        isinstance(inp_shape[2], int) and isinstance(inp_shape[3], int)
-        and inp_shape[2] > 0 and inp_shape[3] > 0
-    )
+    try:
+        inp_meta = session.get_inputs()[0]
+        inp_name = inp_meta.name
+        out_name = session.get_outputs()[0].name
+        inp_shape = inp_meta.shape
+        fixed_hw = (
+            isinstance(inp_shape[2], int) and isinstance(inp_shape[3], int)
+            and inp_shape[2] > 0 and inp_shape[3] > 0
+        )
 
-    h, w = bgr.shape[:2]
-    max_s = DEBLUR_MODEL["max_side"]
-    src = bgr
-    if max(h, w) > max_s:
-        r = max_s / float(max(h, w))
-        src = cv2.resize(bgr, (max(1, int(w * r)), max(1, int(h * r))), interpolation=cv2.INTER_AREA)
+        h, w = bgr.shape[:2]
+        max_s = DEBLUR_MODEL["max_side"]
+        src = bgr
+        if max(h, w) > max_s:
+            r = max_s / float(max(h, w))
+            src = cv2.resize(
+                bgr,
+                (max(1, int(round(w * r))), max(1, int(round(h * r)))),
+                interpolation=cv2.INTER_AREA,
+            )
 
-    sh, sw = src.shape[:2]
+        sh, sw = src.shape[:2]
 
-    if fixed_hw:
-        fh, fw = int(inp_shape[2]), int(inp_shape[3])
-        if progress is not None:
-            progress(0.25, 1, 2)
-        resized = cv2.resize(src, (fw, fh), interpolation=cv2.INTER_AREA if max(sh, sw) > max(fh, fw) else cv2.INTER_CUBIC)
-        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        tensor = np.transpose(rgb, (2, 0, 1))[None, ...]
-        pred = session.run([out_name], {inp_name: tensor})[0]
-        pred = np.nan_to_num(pred[0].transpose(1, 2, 0), nan=0.0, posinf=1.0, neginf=0.0)
-        pred_u8 = (np.clip(pred, 0.0, 1.0) * 255.0).round().astype(np.uint8)
-        out = cv2.resize(cv2.cvtColor(pred_u8, cv2.COLOR_RGB2BGR), (sw, sh), interpolation=cv2.INTER_LANCZOS4)
-        if progress is not None:
-            progress(1.0, 2, 2)
-    else:
-        tile = DEBLUR_MODEL["tile"]
-        pad = DEBLUR_MODEL["pad"]
-        out = np.zeros_like(src, dtype=np.uint8)
-        ys = list(range(0, sh, tile))
-        xs = list(range(0, sw, tile))
-        total = max(1, len(ys) * len(xs))
-        done = 0
+        if fixed_hw:
+            # Letterbox instead of stretching: preserve faces and object geometry
+            # when the model's fixed input aspect ratio differs from the photo.
+            fh, fw = int(inp_shape[2]), int(inp_shape[3])
+            if cancel_check is not None and cancel_check():
+                raise InterruptedError("AI deblurring cancelled by user.")
+            fit = min(fw / float(sw), fh / float(sh))
+            rw = max(1, min(fw, int(round(sw * fit))))
+            rh = max(1, min(fh, int(round(sh * fit))))
+            resized = cv2.resize(
+                src,
+                (rw, rh),
+                interpolation=cv2.INTER_AREA if fit < 1.0 else cv2.INTER_CUBIC,
+            )
+            left = (fw - rw) // 2
+            top = (fh - rh) // 2
+            right = fw - rw - left
+            bottom = fh - rh - top
+            if left or top or right or bottom:
+                resized = cv2.copyMakeBorder(
+                    resized, top, bottom, left, right, cv2.BORDER_REFLECT_101
+                )
 
-        for y in ys:
-            for x in xs:
-                if cancel_check is not None and cancel_check():
-                    raise InterruptedError("AI deblurring cancelled by user.")
+            if progress is not None:
+                progress(0.25, 1, 2)
+            rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+            tensor = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None, ...])
+            pred = session.run([out_name], {inp_name: tensor})[0]
+            pred = np.nan_to_num(
+                pred[0].transpose(1, 2, 0), nan=0.0, posinf=1.0, neginf=0.0
+            )
+            pred = np.clip(pred, 0.0, 1.0)
+            # Be defensive if an exported model returns a spatial size different
+            # from its input tensor; restore the expected model canvas first.
+            if pred.shape[:2] != (fh, fw):
+                pred = cv2.resize(pred, (fw, fh), interpolation=cv2.INTER_CUBIC)
+            pred_u8 = np.rint(pred * 255.0).astype(np.uint8)
+            pred_bgr = cv2.cvtColor(pred_u8, cv2.COLOR_RGB2BGR)
+            # Remove the letterbox and return to the original working dimensions.
+            pred_crop = pred_bgr[top:top + rh, left:left + rw]
+            out = cv2.resize(
+                pred_crop, (sw, sh), interpolation=cv2.INTER_LANCZOS4
+            )
+            if progress is not None:
+                progress(1.0, 2, 2)
+            del resized, rgb, tensor, pred, pred_u8, pred_bgr, pred_crop
+        else:
+            tile = max(32, int(DEBLUR_MODEL["tile"]))
+            pad = max(0, int(DEBLUR_MODEL["pad"]))
+            out = np.empty_like(src, dtype=np.uint8)
+            ys = list(range(0, sh, tile))
+            xs = list(range(0, sw, tile))
+            total = max(1, len(ys) * len(xs))
+            done = 0
 
-                y0, x0 = max(0, y - pad), max(0, x - pad)
-                y1, x1 = min(sh, y + tile + pad), min(sw, x + tile + pad)
-                piece = src[y0:y1, x0:x1]
-                ph, pw = piece.shape[:2]
+            for y in ys:
+                for x in xs:
+                    if cancel_check is not None and cancel_check():
+                        raise InterruptedError("AI deblurring cancelled by user.")
 
-                pad_h = (32 - (ph % 32)) % 32
-                pad_w = (32 - (pw % 32)) % 32
-                if pad_h or pad_w:
-                    piece_p = cv2.copyMakeBorder(piece, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
-                else:
-                    piece_p = piece
+                    y0, x0 = max(0, y - pad), max(0, x - pad)
+                    y1, x1 = min(sh, y + tile + pad), min(sw, x + tile + pad)
+                    piece = src[y0:y1, x0:x1]
+                    ph, pw = piece.shape[:2]
+                    pad_h = (32 - (ph % 32)) % 32
+                    pad_w = (32 - (pw % 32)) % 32
+                    if pad_h or pad_w:
+                        piece_p = cv2.copyMakeBorder(
+                            piece, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101
+                        )
+                    else:
+                        piece_p = piece
 
-                rgb = cv2.cvtColor(piece_p, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-                tensor = np.transpose(rgb, (2, 0, 1))[None, ...]
-                pred = session.run([out_name], {inp_name: tensor})[0]
-                pred = np.nan_to_num(pred[0].transpose(1, 2, 0), nan=0.0, posinf=1.0, neginf=0.0)
-                pred_u8 = (np.clip(pred[:ph, :pw], 0.0, 1.0) * 255.0).round().astype(np.uint8)
-                pred_bgr = cv2.cvtColor(pred_u8, cv2.COLOR_RGB2BGR)
+                    rgb = cv2.cvtColor(piece_p, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+                    tensor = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None, ...])
+                    pred = session.run([out_name], {inp_name: tensor})[0]
+                    pred = np.nan_to_num(
+                        pred[0].transpose(1, 2, 0), nan=0.0, posinf=1.0, neginf=0.0
+                    )
+                    if pred.shape[:2] != piece_p.shape[:2]:
+                        pred = cv2.resize(
+                            pred, (piece_p.shape[1], piece_p.shape[0]),
+                            interpolation=cv2.INTER_CUBIC,
+                        )
+                    pred_u8 = np.rint(np.clip(pred[:ph, :pw], 0.0, 1.0) * 255.0).astype(np.uint8)
+                    pred_bgr = cv2.cvtColor(pred_u8, cv2.COLOR_RGB2BGR)
 
-                cy, cx = y - y0, x - x0
-                th, tw = min(tile, sh - y), min(tile, sw - x)
-                out[y:y + th, x:x + tw] = pred_bgr[cy:cy + th, cx:cx + tw]
+                    cy, cx = y - y0, x - x0
+                    th, tw = min(tile, sh - y), min(tile, sw - x)
+                    out[y:y + th, x:x + tw] = pred_bgr[cy:cy + th, cx:cx + tw]
 
-                done += 1
-                if progress is not None:
-                    progress(done / total, done, total)
+                    done += 1
+                    if progress is not None:
+                        progress(done / total, done, total)
+                    del piece, piece_p, rgb, tensor, pred, pred_u8, pred_bgr
 
-    if out.shape[:2] != (h, w):
-        out = cv2.resize(out, (w, h), interpolation=cv2.INTER_LANCZOS4)
+        if out.shape[:2] != (h, w):
+            out = cv2.resize(out, (w, h), interpolation=cv2.INTER_LANCZOS4)
 
-    alpha = float(np.clip(strength, 0.0, 1.0))
-    if alpha < 0.99:
-        out = cv2.addWeighted(out, alpha, bgr, 1.0 - alpha, 0)
-    del session
-    gc.collect()
-    return np.ascontiguousarray(out)
+        alpha = float(np.clip(strength, 0.0, 1.0))
+        if alpha < 0.99:
+            out = cv2.addWeighted(out, alpha, bgr, 1.0 - alpha, 0)
+        return np.ascontiguousarray(out)
+    finally:
+        del session
+        gc.collect()
 
 
 # ----------------------------------------------------------------------
 # Tiled Real-ESRGAN Super-Resolution
 # ----------------------------------------------------------------------
 def _run_tile(session, tile_bgr):
-    """Run one Real-ESRGAN tile with fewer intermediate allocations."""
+    """Run one Real-ESRGAN tile and validate its expected 4x output."""
+    if (
+        not isinstance(tile_bgr, np.ndarray)
+        or tile_bgr.ndim != 3
+        or tile_bgr.shape[2] != 3
+        or tile_bgr.size == 0
+        or tile_bgr.dtype != np.uint8
+    ):
+        raise ValueError("Real-ESRGAN tile must be a non-empty uint8 BGR image.")
+
     rgb = cv2.cvtColor(tile_bgr, cv2.COLOR_BGR2RGB)
     x = np.ascontiguousarray(rgb.transpose(2, 0, 1)[None, ...], dtype=np.float32)
     x *= (1.0 / 255.0)
 
-    inp_name = session.get_inputs()[0].name
-    out_name = session.get_outputs()[0].name
-    result = session.run([out_name], {inp_name: x})[0]
+    try:
+        inp_name = session.get_inputs()[0].name
+        out_name = session.get_outputs()[0].name
+        result = session.run([out_name], {inp_name: x})[0]
+    finally:
+        del x, rgb
 
-    del x, rgb
+    if not isinstance(result, np.ndarray) or result.ndim != 4 or result.shape[0] != 1 or result.shape[1] != 3:
+        raise RuntimeError("Real-ESRGAN returned an unexpected output tensor shape.")
+
+    expected_h = tile_bgr.shape[0] * SCALE
+    expected_w = tile_bgr.shape[1] * SCALE
+    if result.shape[2:] != (expected_h, expected_w):
+        raise RuntimeError(
+            "Real-ESRGAN output size does not match the expected 4x tile dimensions "
+            f"(got {result.shape[3]}x{result.shape[2]}, expected {expected_w}x{expected_h})."
+        )
+
     result = result[0].transpose(1, 2, 0)
     np.nan_to_num(result, copy=False, nan=0.0, posinf=1.0, neginf=0.0)
     np.clip(result, 0.0, 1.0, out=result)
@@ -585,13 +656,30 @@ def _run_tile(session, tile_bgr):
 
 
 def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
+    """Upscale an image in bounded tiles while retaining overlap for seam control."""
+    if (
+        not isinstance(img, np.ndarray)
+        or img.ndim != 3
+        or img.shape[2] != 3
+        or img.size == 0
+        or img.dtype != np.uint8
+    ):
+        raise ValueError("Real-ESRGAN input must be a non-empty uint8 BGR image.")
+
+    tile = int(tile)
+    pad = int(pad)
+    if tile < 1:
+        raise ValueError("Real-ESRGAN tile size must be at least 1 pixel.")
+    if pad < 0:
+        raise ValueError("Real-ESRGAN tile padding cannot be negative.")
+
     h, w = img.shape[:2]
     f = SCALE
-    out = np.zeros((h * f, w * f, 3), dtype=np.uint8)
+    out = np.empty((h * f, w * f, 3), dtype=np.uint8)
 
-    ys = list(range(0, h, tile))
-    xs = list(range(0, w, tile))
-    total_tiles = max(1, len(ys) * len(xs))
+    ys = range(0, h, tile)
+    xs = range(0, w, tile)
+    total_tiles = max(1, ((h + tile - 1) // tile) * ((w + tile - 1) // tile))
     done_tiles = 0
 
     for y in ys:
@@ -602,10 +690,16 @@ def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
             y0, x0 = max(0, y - pad), max(0, x - pad)
             y1, x1 = min(h, y + tile + pad), min(w, x + tile + pad)
             piece = np.ascontiguousarray(img[y0:y1, x0:x1])
-            up = _run_tile(session, piece)
-            cy, cx = (y - y0) * f, (x - x0) * f
-            th, tw = min(tile, h - y) * f, min(tile, w - x) * f
-            out[y * f:y * f + th, x * f:x * f + tw] = up[cy:cy + th, cx:cx + tw]
+            up = None
+            try:
+                up = _run_tile(session, piece)
+                cy, cx = (y - y0) * f, (x - x0) * f
+                th, tw = min(tile, h - y) * f, min(tile, w - x) * f
+                out[y * f:y * f + th, x * f:x * f + tw] = up[cy:cy + th, cx:cx + tw]
+            finally:
+                del piece
+                if up is not None:
+                    del up
 
             done_tiles += 1
             if progress is not None:
@@ -839,8 +933,17 @@ def ml_upscale_detailed(
     deblur_note = None
     if deblur:
         if deblur_ready():
-            work = ai_deblur(work, strength=0.88, progress=progress, cancel_check=cancel_check)
-            deblur_used = True
+            try:
+                work = ai_deblur(work, strength=0.82, progress=progress, cancel_check=cancel_check)
+                deblur_used = True
+            except Exception as exc:
+                # A deblur-model issue must not cancel the entire restoration.
+                # Continue with Real-ESRGAN on the original image instead.
+                work = bgr
+                deblur_note = (
+                    "NAFNet deblurring could not run; continuing with Real-ESRGAN "
+                    f"super-resolution. Details: {exc}"
+                )
         else:
             deblur_note = (
                 f"Optional NAFNet deblur model ({DEBLUR_MODEL['file']}) is not installed in models/; "
