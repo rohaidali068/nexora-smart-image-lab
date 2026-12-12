@@ -1324,7 +1324,7 @@ with tab_enhance:
                     st.markdown(analysis_card_html(info), unsafe_allow_html=True)
                     st.caption(f"Target output: **{out_w} × {out_h}px** • Mode: **{st.session_state.k_mode}**")
                     if info.get("portrait") and info.get("blurry") and not st.session_state.k_gfpgan:
-                        st.info("💡 Blurry face detected. Strict face preservation is active by default. Optional GFPGAN / CodeFormer reconstruction is available in the sidebar, but may change facial appearance.")
+                        st.info("💡 Blurry face detected. Face reconstruction is OFF by default. AI upscaling can still synthesize small facial details; GFPGAN / CodeFormer may change facial appearance.")
                     b1, b2 = st.columns(2)
                     with b1:
                         st.button("🎯 Use recommended settings", on_click=apply_recommended, use_container_width=True)
