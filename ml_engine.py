@@ -123,8 +123,11 @@ _FFHQ_512 = np.array(
 )
 
 SCALE = 4
-# Conservative source-aware blend; this does not guarantee identity preservation.
+# Default and bounded adaptive blend weights. These are heuristics, not an
+# identity-preservation guarantee; real-photo evaluation is still required.
 AI_BLEND = 0.90
+AI_BLEND_MIN = 0.86
+AI_BLEND_MAX = 0.92
 FACE_BLEND = 0.72
 INSTALL_HINT = "ONNX Runtime is not installed. Run: python -m pip install onnxruntime"
 
@@ -897,6 +900,44 @@ def _restore_faces_stage2(bgr, face_model="GFPGAN v1.4", blend_strength=FACE_BLE
 # ----------------------------------------------------------------------
 # Unified Two-Stage Public AI Restoration Pipeline
 # ----------------------------------------------------------------------
+def _adaptive_ai_blend_strength(source):
+    """
+    Select a conservative AI weight from source-image edge detail.
+
+    Sharper sources retain more of the original; softer sources rely slightly
+    more on AI reconstruction. This inexpensive heuristic is bounded and does
+    not detect faces or guarantee identity preservation.
+    """
+    if (
+        not isinstance(source, np.ndarray)
+        or source.ndim != 3
+        or source.shape[2] != 3
+        or source.size == 0
+        or source.dtype != np.uint8
+    ):
+        raise ValueError("Source must be a non-empty uint8 BGR image.")
+
+    h, w = source.shape[:2]
+    if min(h, w) < 3:
+        return AI_BLEND_MAX
+
+    gray = cv2.cvtColor(source, cv2.COLOR_BGR2GRAY)
+    step = max(1, int(np.ceil(max(h, w) / 512.0)))
+    sample = gray[::step, ::step]
+    detail_variance = float(cv2.Laplacian(sample, cv2.CV_32F).var())
+    detail_score = float(
+        np.clip(np.log1p(max(0.0, detail_variance)) / np.log1p(400.0), 0.0, 1.0)
+    )
+    # Range: 0.86 for high-detail sources through 0.92 for very soft sources.
+    return float(
+        np.clip(
+            AI_BLEND + (0.5 - detail_score) * 0.08,
+            AI_BLEND_MIN,
+            AI_BLEND_MAX,
+        )
+    )
+
+
 def _blend_ai_with_source(ai, base, blend=AI_BLEND):
     """Blend AI output with the upscaled source using a validated weight."""
     if (
@@ -982,13 +1023,21 @@ def ml_upscale_detailed(
         cancel_check=cancel_check,
     )
 
-    del session
+    del session, src
     gc.collect()
 
     interp = cv2.INTER_AREA if restored.shape[1] >= target[0] else cv2.INTER_LANCZOS4
     ai = cv2.resize(restored, target, interpolation=interp)
+    # Release the large 4x tile canvas before allocating the source baseline
+    # and final blended image; this lowers peak memory on 8 GB laptops.
+    del restored
+    gc.collect()
+
     base = work if target == (w, h) else cv2.resize(work, target, interpolation=cv2.INTER_LANCZOS4)
-    out = np.ascontiguousarray(_blend_ai_with_source(ai, base))
+    blend_strength = _adaptive_ai_blend_strength(work)
+    out = np.ascontiguousarray(
+        _blend_ai_with_source(ai, base, blend=blend_strength)
+    )
 
     # Measure pixel changes with OpenCV to avoid two full-size float32 copies.
     stage1_diff = float(np.mean(cv2.absdiff(out, base)))
@@ -1028,7 +1077,7 @@ def ml_upscale_detailed(
         "faces_detected": faces_detected,
         "faces_restored": faces_restored,
         "gfpgan_note": face_note,
-        "ai_blend": AI_BLEND,
+        "ai_blend": round(blend_strength, 3),
         "stage1_pixel_diff": round(stage1_diff, 2),
         "stage2_pixel_diff": round(face_diff, 2),
         "total_pixel_diff": round(total_diff, 2),
