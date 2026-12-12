@@ -113,6 +113,21 @@ class RestorationCleanupRegressionTests(unittest.TestCase):
         self.assertEqual(output.shape, source.shape)
         self.assertEqual(metadata["orig_size"], (1600, 1200))
 
+    def test_output_is_capped_to_configured_maximum_side(self):
+        source = np.full((8, 8, 3), 80, dtype=np.uint8)
+        restored = np.full((4, 4, 3), 120, dtype=np.uint8)
+
+        with patch("ml_engine.config.MAX_OUTPUT_SIDE", 4), patch(
+            "ml_engine._get_session", return_value=object()
+        ), patch("ml_engine._run_tiled", return_value=restored.copy()) as run_tiled, patch(
+            "ml_engine._build_face_protection_mask", return_value=(None, 0)
+        ):
+            output, metadata = ml_upscale_detailed(source, scale=1.0)
+
+        self.assertEqual(run_tiled.call_args.kwargs["output_size"], (4, 4))
+        self.assertEqual(output.shape, (4, 4, 3))
+        self.assertEqual(metadata["output_size"], (4, 4))
+
 
 
 
