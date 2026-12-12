@@ -570,11 +570,22 @@ def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
                     y1, x1 = min(sh, y + tile + pad), min(sw, x + tile + pad)
                     piece = src[y0:y1, x0:x1]
                     ph, pw = piece.shape[:2]
-                    pad_h = (32 - (ph % 32)) % 32
-                    pad_w = (32 - (pw % 32)) % 32
+                    # NAFNet's encoder downsamples repeatedly. Very small edge
+                    # tiles padded only to 32px can collapse to zero spatial
+                    # dimensions in deeper encoder stages on some ONNX exports.
+                    # Keep both dimensions >=128 and divisible by 32.
+                    min_model_side = 128
+                    target_h = max(min_model_side, ((ph + 31) // 32) * 32)
+                    target_w = max(min_model_side, ((pw + 31) // 32) * 32)
+                    pad_h = target_h - ph
+                    pad_w = target_w - pw
                     if pad_h or pad_w:
+                        border_mode = (
+                            cv2.BORDER_REFLECT_101 if ph > 1 and pw > 1
+                            else cv2.BORDER_REPLICATE
+                        )
                         piece_p = cv2.copyMakeBorder(
-                            piece, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101
+                            piece, 0, pad_h, 0, pad_w, border_mode
                         )
                     else:
                         piece_p = piece
