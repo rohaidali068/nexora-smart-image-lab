@@ -369,6 +369,11 @@ if "initialized" not in st.session_state:
     st.session_state.analysis = None
     st.session_state.proc_sig = None
 
+# Cached, bounded derivatives of the current upload. These avoid repeating
+# preview and processing resizes on every Streamlit rerun.
+for _key in ("upload_preview", "upload_processing", "upload_derivatives_key"):
+    st.session_state.setdefault(_key, None)
+
 DEFAULTS = {
     "k_mode": config.SMART_MODE,
     "k_strength": 62,
@@ -1297,6 +1302,9 @@ with tab_enhance:
     if uploaded is None:
         st.session_state.upload_original = None
         st.session_state.upload_original_key = None
+        st.session_state.upload_preview = None
+        st.session_state.upload_processing = None
+        st.session_state.upload_derivatives_key = None
         st.session_state.result = None
         st.session_state.source_key = None
         st.session_state.analysis = None
@@ -1307,6 +1315,9 @@ with tab_enhance:
         # oversized upload is selected.
         st.session_state.upload_original = None
         st.session_state.upload_original_key = None
+        st.session_state.upload_preview = None
+        st.session_state.upload_processing = None
+        st.session_state.upload_derivatives_key = None
         st.session_state.result = None
         st.session_state.source_key = None
         st.session_state.analysis = None
@@ -1322,6 +1333,9 @@ with tab_enhance:
             st.session_state.source_key = key
             st.session_state.upload_original = None
             st.session_state.upload_original_key = None
+            st.session_state.upload_preview = None
+            st.session_state.upload_processing = None
+            st.session_state.upload_derivatives_key = None
             st.session_state.result = None
             st.session_state.analysis = None
             st.session_state.proc_sig = None
@@ -1340,13 +1354,25 @@ with tab_enhance:
             else:
                 original = st.session_state.upload_original
 
-            preview_image = create_preview_image(original)
-            processing_image = create_processing_image(original)
+            if (
+                st.session_state.get("upload_derivatives_key") != key
+                or st.session_state.get("upload_preview") is None
+                or st.session_state.get("upload_processing") is None
+            ):
+                st.session_state.upload_preview = create_preview_image(original)
+                st.session_state.upload_processing = create_processing_image(original)
+                st.session_state.upload_derivatives_key = key
+
+            preview_image = st.session_state.upload_preview
+            processing_image = st.session_state.upload_processing
         except Exception as exc:
             st.error(f"Could not read this image: {exc}")
             original = None
             preview_image = None
             processing_image = None
+            st.session_state.upload_preview = None
+            st.session_state.upload_processing = None
+            st.session_state.upload_derivatives_key = None
 
         if original is not None:
             w, h = original.size
