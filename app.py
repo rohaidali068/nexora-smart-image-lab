@@ -1016,7 +1016,7 @@ with st.sidebar:
         "Enable Real-ESRGAN AI",
         key="k_ai",
         disabled=(not AI_READY) or fast_selected,
-        help="Enabled by default for every non-Fast enhancement mode. Turn off only if you want the OpenCV-only fallback.",
+        help="Enabled by default. Smart Auto and Portrait Enhancement skip AI on clean images; Ultra HD and Professional AI use it when enabled. Turn off for OpenCV-only processing.",
     )
     st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected)
 
@@ -1143,9 +1143,14 @@ def run_enhancement(original, info, eff_scale, name, source_key):
         want_gfp = False if is_fast else bool(ss.k_gfpgan)
         use_gfp = want_gfp and face_model_ready(ss.k_face_model)
 
-        # Balanced Remini-style workflow: every non-Fast mode uses the lightweight
-        # Real-ESRGAN model when enabled. Fast Enhancement remains OpenCV-only.
-        use_ai = False if is_fast else bool(ss.k_ai and ml_available())
+        # Smart Auto and Portrait modes invoke AI only when analysis finds a
+        # genuine restoration need. Ultra HD / Professional AI remain explicit AI modes.
+        use_ai = False if is_fast else bool(
+            ss.k_ai and ml_available() and (
+                mode not in (config.SMART_MODE, "Portrait Enhancement")
+                or is_smart_ai or is_portrait_ai
+            )
+        )
 
         # A blurry image should receive deblurring before super-resolution.
         # NAFNet is downloaded only when needed; if unavailable, Real-ESRGAN and
