@@ -443,7 +443,8 @@ def target_scale(size_label, w, h):
         s = config.UHD_SIDE / float(max(w, h))
     else:
         s = 1.0
-    return max(1.0, min(s, config.MAX_OUTPUT_SIDE / float(max(w, h))))
+    max_side = max(1, int(max(w, h)))
+    return max(1.0 / max_side, min(s, config.MAX_OUTPUT_SIDE / float(max_side)))
 
 
 def save_result(name, before, after, mode, scale):
@@ -1108,15 +1109,11 @@ def _build_proc_signature(source_key, eff_scale):
     )
 
 
-def run_enhancement(processing_image, original, info, eff_scale, name, source_key):
+def run_enhancement(
+    processing_image, original, info, processing_scale, full_scale, name, source_key
+):
     ss = st.session_state
-    sig = _build_proc_signature(source_key, eff_scale)
-
-    if ss.get("result") is not None and ss.get("proc_sig") == sig:
-        return True, None
-
     overlay_slot.markdown(loading_html(), unsafe_allow_html=True)
-    step_slot.markdown(step_badge_html("Analyzing & preparing your image..."), unsafe_allow_html=True)
 
     try:
         mode = ss.k_mode
@@ -1137,6 +1134,15 @@ def run_enhancement(processing_image, original, info, eff_scale, name, source_ke
                 or is_smart_ai or is_portrait_ai or want_gfp or ss.k_deblur
             )
         )
+
+        # AI uses the EXIF-corrected original; non-AI processing keeps the
+        # bounded working copy to protect CPU and memory on modest laptops.
+        eff_scale = full_scale if use_ai else processing_scale
+        sig = _build_proc_signature(source_key, eff_scale)
+        if ss.get("result") is not None and ss.get("proc_sig") == sig:
+            return True, None
+
+        step_slot.markdown(step_badge_html("Analyzing & preparing your image..."), unsafe_allow_html=True)
 
         # A blurry image should receive deblurring before super-resolution.
         # NAFNet is downloaded only when needed; if unavailable, Real-ESRGAN and
@@ -1196,8 +1202,9 @@ def run_enhancement(processing_image, original, info, eff_scale, name, source_ke
             step_slot.markdown(step_badge_html(f"Optimizing image ({mode})..."), unsafe_allow_html=True)
 
         t0 = time.time()
+        enhance_input = original if use_ai else processing_image
         enhanced, report = enhance_image(
-            processing_image,
+            enhance_input,
             mode=mode,
             strength=ss.k_strength,
             scale=eff_scale,
@@ -1304,10 +1311,26 @@ with tab_enhance:
                     st.session_state.analysis = analyze_image(processing_image)
             info = st.session_state.analysis
 
-            # Until Phase 6.2C adds full-resolution tiled inference, preserve the
-            # existing bounded working size while retaining the full original.
-            eff_scale = target_scale(st.session_state.k_size, process_w, process_h)
-            out_w, out_h = int(round(process_w * eff_scale)), int(round(process_h * eff_scale))
+            # Keep analysis/classic processing bounded, but calculate a separate
+            # output scale for the original-resolution adaptive AI path.
+            processing_scale = target_scale(st.session_state.k_size, process_w, process_h)
+            full_scale = target_scale(st.session_state.k_size, w, h)
+            mode = st.session_state.k_mode
+            is_fast = mode == "Fast Enhancement"
+            will_smart_ai = (mode == config.SMART_MODE) and smart_ai_needed(info)
+            will_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
+            will_want_gfp = False if is_fast else bool(st.session_state.k_gfpgan)
+            will_use_ai = False if is_fast else bool(
+                st.session_state.k_ai and ml_available() and (
+                    mode not in (config.SMART_MODE, "Portrait Enhancement")
+                    or will_smart_ai or will_portrait_ai
+                    or will_want_gfp or st.session_state.k_deblur
+                )
+            )
+            display_scale = full_scale if will_use_ai else processing_scale
+            display_w, display_h = (w, h) if will_use_ai else (process_w, process_h)
+            out_w = int(round(display_w * display_scale))
+            out_h = int(round(display_h * display_scale))
 
             if st.session_state.result is None:
                 c1, c2 = st.columns([1, 1.1], gap="large")
@@ -1325,7 +1348,10 @@ with tab_enhance:
                         go = st.button("✨ Enhance Image", type="primary", use_container_width=True)
 
                 if go:
-                    ok, err = run_enhancement(processing_image, original, info, eff_scale, uploaded.name, key)
+                    ok, err = run_enhancement(
+                        processing_image, original, info,
+                        processing_scale, full_scale, uploaded.name, key
+                    )
                     if ok:
                         st.rerun()
                     else:
