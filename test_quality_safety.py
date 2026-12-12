@@ -23,6 +23,7 @@ from edit_studio import (
     _cached_measurement,
     _cached_studio_preview,
     _clear_preview_caches,
+    _cache_small_array,
 )
 
 from ml_engine import (
@@ -37,6 +38,34 @@ from ml_engine import (
 )
 
 from unittest.mock import patch
+
+
+class ProStudioBoundedArrayCacheTests(unittest.TestCase):
+    def test_cache_retains_only_one_small_array(self):
+        cache = {"older": np.zeros((4, 4), dtype=np.float32)}
+        current = np.ones((8, 8), dtype=np.float32)
+
+        returned = _cache_small_array(cache, "current", current, max_pixels=100)
+
+        self.assertIs(returned, current)
+        self.assertEqual(list(cache.keys()), ["current"])
+        self.assertIs(cache["current"], current)
+
+    def test_large_full_resolution_array_is_not_retained(self):
+        cache = {"older": np.zeros((4, 4), dtype=np.float32)}
+        large = np.zeros((1200, 1600), dtype=np.float32)
+
+        returned = _cache_small_array(cache, "large", large, max_pixels=1_500_000)
+
+        self.assertIs(returned, large)
+        self.assertEqual(cache, {})
+
+    def test_non_array_values_are_not_cached(self):
+        cache = {"older": np.zeros((4, 4), dtype=np.float32)}
+
+        _cache_small_array(cache, "value", {"not": "an array"})
+
+        self.assertEqual(cache, {})
 
 
 class SourceAwareBlendTests(unittest.TestCase):
