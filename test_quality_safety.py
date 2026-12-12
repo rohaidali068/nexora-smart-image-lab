@@ -9,7 +9,7 @@ import unittest
 import numpy as np
 import cv2
 
-from edit_studio import _clear_custom_background_state, _persist_param_value, _saved_params
+from edit_studio import (\n    _clear_custom_background_state,\n    _persist_param_value,\n    _saved_params,\n    _params_from_state,\n    _save_tool_widget_values,\n)
 
 from ml_engine import (
     AI_BLEND,
@@ -329,6 +329,26 @@ class ProStudioParameterPersistenceTests(unittest.TestCase):
         saved = _saved_params(state)
         self.assertEqual(saved["brightness"], 35)
         self.assertIs(saved["grayscale"], True)
+
+    def test_tool_values_are_saved_before_widget_keys_disappear(self):
+        state = {"ps_brightness": 42, "ps_contrast": 18}
+        _save_tool_widget_values(state, ("brightness", "contrast"))
+
+        # Simulate Streamlit removing the hidden tool's widget keys.
+        del state["ps_brightness"]
+        del state["ps_contrast"]
+        params = _params_from_state(state)
+
+        self.assertEqual(params["brightness"], 42)
+        self.assertEqual(params["contrast"], 18)
+
+    def test_transient_widget_defaults_cannot_erase_saved_edits(self):
+        state = {}
+        _persist_param_value(state, "brightness", 42)
+        state["ps_brightness"] = 0  # A recreated widget's default/stale value.
+
+        params = _params_from_state(state)
+        self.assertEqual(params["brightness"], 42)
 
 if __name__ == "__main__":
     unittest.main()
