@@ -332,6 +332,36 @@ def apply_studio_pipeline(rgb_base: np.ndarray, params: dict, tag: str = "prev")
     return arr
 
 
+
+def _cached_studio_preview(state, base_image, params, tag="prev"):
+    """Keep one bounded Pro Studio preview result for unchanged inputs."""
+    signature = json.dumps(
+        {
+            "source_id": state.get("ps_src_id"),
+            "base_object": id(base_image),
+            "base_shape": tuple(base_image.shape),
+            "base_dtype": str(base_image.dtype),
+            "ai_applied": bool(state.get("ps_ai_applied")),
+            "params": params,
+            "background_choice": state.get("ps_bg_choice"),
+            "background_color": state.get("ps_bg_hex"),
+            "custom_background": state.get("ps_bg_custom_sig"),
+            "tag": tag,
+        },
+        sort_keys=True,
+        default=str,
+    )
+    cached = state.get("ps_preview_cache")
+    if isinstance(cached, dict) and cached.get("signature") == signature:
+        return cached["image"]
+
+    # Drop the previous preview before computing a new one, keeping only one
+    # preview-sized result in session state.
+    state.pop("ps_preview_cache", None)
+    result = apply_studio_pipeline(base_image, params, tag=tag)
+    state["ps_preview_cache"] = {"signature": signature, "image": result}
+    return result
+
 def suggest_params(info):
     p = dict(DEFAULTS)
     factor = (118.0 / max(info["brightness"], 15.0)) ** 0.75
@@ -541,6 +571,7 @@ def _reset_all():
             prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
             ss["ps_prev_arr"] = np.array(prev)
     ss["ps_export"] = None
+    ss.pop("ps_preview_cache", None)
     ss["ps_cache"] = {}
     ss["ps_seg_cache"] = {}
     ss["ps_seg_error"] = None
@@ -740,7 +771,7 @@ def _studio(viewer_builder=None):
 
     params = current_params()
     _track_history(params)
-    edited_prev = apply_studio_pipeline(base_prev, params, tag="prev")
+    edited_prev = _cached_studio_preview(ss, base_prev, params, tag="prev")
 
     fw0, fh0 = base_full.size
     cy0 = int(round(fh0 * params["crop_top"] / 100.0))
