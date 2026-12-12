@@ -1030,7 +1030,7 @@ def _studio(viewer_builder=None):
                             # Keep every current control value before the panel unmounts.
                             ss["ps_saved_params"].update(current_params())
                             ss["ps_active_tool"] = None
-                                ss["ps_tools_menu_open"] = True
+                            ss["ps_tools_menu_open"] = True
                             st.rerun()
 
         with st.expander("🗂️ Save / Load Studio Presets (.json)"):
