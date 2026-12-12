@@ -103,8 +103,15 @@ def _cache_small_array(cache, key, value, max_pixels=CACHE_MAX_PIXELS):
 
 
 def _make_preview_image(image, max_side=PREVIEW_SIDE):
-    """Create a bounded preview without first duplicating the full-resolution PIL image."""
-    return ImageOps.contain(image, (int(max_side), int(max_side)), method=Image.LANCZOS)
+    """Create a bounded preview without copying or enlarging small images."""
+    if image.width <= max_side and image.height <= max_side:
+        return image
+
+    return ImageOps.contain(
+        image,
+        (int(max_side), int(max_side)),
+        method=Image.LANCZOS,
+    )
 
 BG_CHOICE_OPTIONS = (
     ["Transparent (PNG)"]
