@@ -14,7 +14,10 @@ from ml_engine import (
     AI_BLEND_MAX,
     _adaptive_ai_blend_strength,
     _blend_ai_with_source,
+    ml_upscale_detailed,
 )
+
+from unittest.mock import patch
 
 
 class SourceAwareBlendTests(unittest.TestCase):
@@ -68,6 +71,22 @@ class SourceAwareBlendTests(unittest.TestCase):
     def test_non_finite_weight_is_rejected(self):
         with self.assertRaises(ValueError):
             _blend_ai_with_source(self.ai, self.source, blend=float("nan"))
+
+
+class RestorationCleanupRegressionTests(unittest.TestCase):
+    def test_detailed_upscale_releases_restored_canvas_only_once(self):
+        # Model-free regression: mocked inference returns a 4x canvas.
+        source = np.full((8, 8, 3), 80, dtype=np.uint8)
+        restored = np.full((32, 32, 3), 120, dtype=np.uint8)
+
+        with patch("ml_engine._get_session", return_value=object()), patch(
+            "ml_engine._run_tiled", return_value=restored.copy()
+        ):
+            output, metadata = ml_upscale_detailed(source, scale=1.0)
+
+        self.assertEqual(output.shape, source.shape)
+        self.assertEqual(metadata["output_size"], (8, 8))
+        self.assertIn("ai_blend", metadata)
 
 
 if __name__ == "__main__":
