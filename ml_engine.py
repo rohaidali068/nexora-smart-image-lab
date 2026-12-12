@@ -123,7 +123,8 @@ _FFHQ_512 = np.array(
 )
 
 SCALE = 4
-AI_BLEND = 0.96
+# Conservative source-aware blend; this does not guarantee identity preservation.
+AI_BLEND = 0.90
 FACE_BLEND = 0.72
 INSTALL_HINT = "ONNX Runtime is not installed. Run: python -m pip install onnxruntime"
 
@@ -896,6 +897,21 @@ def _restore_faces_stage2(bgr, face_model="GFPGAN v1.4", blend_strength=FACE_BLE
 # ----------------------------------------------------------------------
 # Unified Two-Stage Public AI Restoration Pipeline
 # ----------------------------------------------------------------------
+def _blend_ai_with_source(ai, base, blend=AI_BLEND):
+    """Blend AI output with the upscaled source using a validated weight."""
+    if (
+        not isinstance(ai, np.ndarray) or not isinstance(base, np.ndarray)
+        or ai.ndim != 3 or base.ndim != 3
+        or ai.shape != base.shape or ai.shape[2] != 3
+        or ai.dtype != np.uint8 or base.dtype != np.uint8
+    ):
+        raise ValueError("AI output and source must be matching uint8 BGR images.")
+    amount = float(blend)
+    if not np.isfinite(amount):
+        raise ValueError("AI blend strength must be a finite number.")
+    amount = float(np.clip(amount, 0.0, 1.0))
+    return cv2.addWeighted(ai, amount, base, 1.0 - amount, 0)
+
 def ml_upscale_detailed(
     bgr,
     scale=4.0,
@@ -972,7 +988,7 @@ def ml_upscale_detailed(
     interp = cv2.INTER_AREA if restored.shape[1] >= target[0] else cv2.INTER_LANCZOS4
     ai = cv2.resize(restored, target, interpolation=interp)
     base = work if target == (w, h) else cv2.resize(work, target, interpolation=cv2.INTER_LANCZOS4)
-    out = np.ascontiguousarray(cv2.addWeighted(ai, AI_BLEND, base, 1.0 - AI_BLEND, 0))
+    out = np.ascontiguousarray(_blend_ai_with_source(ai, base))
 
     # Measure pixel changes with OpenCV to avoid two full-size float32 copies.
     stage1_diff = float(np.mean(cv2.absdiff(out, base)))
@@ -1012,6 +1028,7 @@ def ml_upscale_detailed(
         "faces_detected": faces_detected,
         "faces_restored": faces_restored,
         "gfpgan_note": face_note,
+        "ai_blend": AI_BLEND,
         "stage1_pixel_diff": round(stage1_diff, 2),
         "stage2_pixel_diff": round(face_diff, 2),
         "total_pixel_diff": round(total_diff, 2),
