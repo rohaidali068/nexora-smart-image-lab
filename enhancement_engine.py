@@ -813,12 +813,12 @@ def enhance_image(
     mode=None,
     strength=60,
     scale=1.0,
-    face_fix=True,
+    face_fix=False,
     highlights=50,
     vividness=50,
     clarity=60,
-    face_glow=40,
-    face_light=45,
+    face_glow=0,
+    face_light=0,
     info=None,
     upscaler=None,
 ):
@@ -844,7 +844,7 @@ def enhance_image(
     is_portrait_mode = mode in ("Portrait Enhancement", "Portrait Boost")
     faces_found = 0
 
-    if not is_fast and not is_ai_mode and (face_fix or is_portrait_mode):
+    if not is_fast and not is_ai_mode and face_fix:
         faces = _detect_faces(bgr)
         smooth = (0.07 + 0.14 * s) if is_portrait_mode else (0.03 + 0.06 * s)
         bgr, faces_found = _enhance_faces(bgr, faces, smooth=smooth, sharp=0.28 + 0.32 * s)
@@ -876,9 +876,9 @@ def enhance_image(
     if is_fast:
         bgr = _finish(bgr, scale, clarity * 0.55, highlights, vividness, skin=None, ai_used=False)
     else:
-        skin = _skin_mask(bgr) if (face_fix or is_portrait_mode) else None
+        skin = _skin_mask(bgr) if face_fix else None
         bgr = _finish(bgr, scale, clarity, highlights, vividness, skin=skin, ai_used=ai_used)
-        if (face_fix or is_portrait_mode) and face_light > 0:
+        if face_fix and face_light > 0:
             bgr = _face_light_after(bgr, face_light / 100.0, skin=skin)
 
     out = _cv_to_pil(bgr)
