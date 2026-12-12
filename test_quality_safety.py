@@ -9,7 +9,7 @@ import unittest
 import numpy as np
 import cv2
 
-from edit_studio import _clear_custom_background_state
+from edit_studio import _clear_custom_background_state, _persist_param_value, _saved_params
 
 from ml_engine import (
     AI_BLEND,
@@ -305,6 +305,30 @@ class CustomBackgroundUploadStateTests(unittest.TestCase):
 
         self.assertIsNone(state["ps_bg_custom_arr"])
         self.assertIsNone(state["ps_bg_custom_sig"])
+
+
+class ProStudioParameterPersistenceTests(unittest.TestCase):
+    def test_parameter_values_survive_widget_removal(self):
+        state = {}
+        _persist_param_value(state, "brightness", 42)
+        _persist_param_value(state, "contrast", 18)
+
+        # Simulate Streamlit removing conditional widget keys after a tool closes.
+        self.assertNotIn("ps_brightness", state)
+        self.assertNotIn("ps_contrast", state)
+
+        saved = _saved_params(state)
+        self.assertEqual(saved["brightness"], 42)
+        self.assertEqual(saved["contrast"], 18)
+
+    def test_parameter_persistence_coerces_values(self):
+        state = {}
+        _persist_param_value(state, "brightness", "35")
+        _persist_param_value(state, "grayscale", 1)
+
+        saved = _saved_params(state)
+        self.assertEqual(saved["brightness"], 35)
+        self.assertIs(saved["grayscale"], True)
 
 if __name__ == "__main__":
     unittest.main()
