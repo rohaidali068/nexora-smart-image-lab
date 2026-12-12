@@ -14,6 +14,7 @@ from ml_engine import (
     AI_BLEND_MAX,
     _adaptive_ai_blend_strength,
     _blend_ai_with_source,
+    _build_face_protection_mask,
     ml_upscale_detailed,
 )
 
@@ -88,6 +89,58 @@ class RestorationCleanupRegressionTests(unittest.TestCase):
         self.assertEqual(metadata["output_size"], (8, 8))
         self.assertIn("ai_blend", metadata)
 
+
+
+
+class FaceRegionProtectionTests(unittest.TestCase):
+    def setUp(self):
+        self.source = np.zeros((64, 64, 3), dtype=np.uint8)
+
+    def test_no_detected_faces_returns_no_mask(self):
+        mask, count = _build_face_protection_mask(
+            self.source, detections=[]
+        )
+        self.assertIsNone(mask)
+        self.assertEqual(count, 0)
+
+    def test_face_mask_covers_expanded_face_region(self):
+        detections = [((20, 18, 18, 22), None)]
+        mask, count = _build_face_protection_mask(
+            self.source, detections=detections
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(mask.dtype, np.uint8)
+        self.assertEqual(mask.shape, self.source.shape[:2])
+        self.assertGreater(int(mask[29, 29]), 200)
+
+    def test_face_mask_scales_to_output_dimensions(self):
+        detections = [((20, 18, 18, 22), None)]
+        mask, count = _build_face_protection_mask(
+            self.source, output_size=(128, 128), detections=detections
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(mask.shape, (128, 128))
+        self.assertGreater(int(mask[58, 58]), 200)
+
+    def test_face_region_uses_lower_ai_weight_than_background(self):
+        ai = np.full((8, 8, 3), 200, dtype=np.uint8)
+        base = np.full((8, 8, 3), 100, dtype=np.uint8)
+        mask = np.zeros((8, 8), dtype=np.uint8)
+        mask[2:6, 2:6] = 255
+
+        result = _blend_ai_with_source(
+            ai, base, blend=0.90, face_mask=mask, face_blend=0.55
+        )
+        self.assertGreater(int(result[0, 0, 0]), int(result[3, 3, 0]))
+        self.assertAlmostEqual(int(result[3, 3, 0]), 155, delta=2)
+
+    def test_invalid_face_mask_is_rejected(self):
+        ai = np.full((8, 8, 3), 200, dtype=np.uint8)
+        base = np.full((8, 8, 3), 100, dtype=np.uint8)
+        with self.assertRaises(ValueError):
+            _blend_ai_with_source(
+                ai, base, face_mask=np.zeros((4, 4), dtype=np.uint8)
+            )
 
 if __name__ == "__main__":
     unittest.main()
