@@ -356,5 +356,27 @@ class ProStudioParameterPersistenceTests(unittest.TestCase):
         params = _params_from_state(state)
         self.assertEqual(params["brightness"], 42)
 
+    def test_snapshot_restore_updates_durable_and_widget_state(self):
+        state = {}
+        _set_param_values(state, {"brightness": 40, "contrast": 25})
+        _set_param_values(state, {"brightness": 0, "contrast": 0})
+
+        # Simulates restoring an earlier snapshot during Undo.
+        _set_param_values(state, {"brightness": 40, "contrast": 25})
+        self.assertEqual(_params_from_state(state)["brightness"], 40)
+        self.assertEqual(_params_from_state(state)["contrast"], 25)
+        self.assertEqual(state["ps_brightness"], 40)
+        self.assertEqual(state["ps_contrast"], 25)
+
+    def test_reset_one_tool_preserves_other_tool_edits(self):
+        state = {}
+        _set_param_values(state, {"brightness": 40, "contrast": 25, "sharpness": 35})
+        _reset_param_values(state, ("contrast",))
+
+        params = _params_from_state(state)
+        self.assertEqual(params["brightness"], 40)
+        self.assertEqual(params["contrast"], DEFAULTS["contrast"])
+        self.assertEqual(params["sharpness"], 35)
+
 if __name__ == "__main__":
     unittest.main()
