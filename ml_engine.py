@@ -1065,7 +1065,7 @@ def ml_upscale_detailed(
 
     total_diff = float(np.mean(cv2.absdiff(out, base)))
 
-    del restored, ai, base, work
+    del ai, base, work
     gc.collect()
 
     meta = {
