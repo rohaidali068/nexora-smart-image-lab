@@ -664,6 +664,8 @@ def _adaptive_tile_size(img, preferred_tile):
     h, w = img.shape[:2]
     megapixels = (h * w) / 1_000_000.0
     preferred = max(64, int(preferred_tile))
+    if megapixels >= 24:
+        return min(preferred, 64)
     if megapixels >= 12:
         return min(preferred, 96)
     if megapixels >= 6:
@@ -1123,12 +1125,16 @@ def ml_upscale_detailed(
         raise ValueError("Expected a valid BGR image.")
 
     t0 = time.time()
-    scale = max(1.0, float(scale))
+    scale = float(scale)
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("Upscale factor must be a finite positive number.")
     info = _info(model_name)
     h, w = bgr.shape[:2]
 
+    # Permit a bounded downscale for source images already larger than the
+    # configured output side, while keeping normal 1x/2x/4x choices intact.
     max_allowed_scale = config.MAX_OUTPUT_SIDE / float(max(h, w))
-    eff_scale = min(scale, max(1.0, max_allowed_scale))
+    eff_scale = min(scale, max_allowed_scale)
     target = (
         max(1, int(round(w * eff_scale))),
         max(1, int(round(h * eff_scale))),
@@ -1158,11 +1164,10 @@ def ml_upscale_detailed(
 
     session = _get_session(model_name)
 
+    # Tiled inference can now consume the original-resolution source directly.
+    # Adaptive tile sizing, rather than whole-image downscaling, controls the
+    # model's per-inference memory footprint.
     src = work
-    if max(h, w) > info["max_side"]:
-        r = info["max_side"] / float(max(h, w))
-        src = cv2.resize(work, (max(1, int(w * r)), max(1, int(h * r))), interpolation=cv2.INTER_AREA)
-
     ai = _run_tiled(
         session,
         src,
@@ -1176,7 +1181,15 @@ def ml_upscale_detailed(
     del session, src
     gc.collect()
 
-    base = work if target == (w, h) else cv2.resize(work, target, interpolation=cv2.INTER_LANCZOS4)
+    if target == (w, h):
+        base = work
+    else:
+        interpolation = (
+            cv2.INTER_AREA
+            if target[0] < w or target[1] < h
+            else cv2.INTER_LANCZOS4
+        )
+        base = cv2.resize(work, target, interpolation=interpolation)
     blend_strength = _adaptive_ai_blend_strength(work)
 
     # Protect facial identity cues during ordinary Stage 1 enhancement. Detection
