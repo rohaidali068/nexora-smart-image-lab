@@ -689,10 +689,11 @@ def _run_tiled(
     ):
         raise ValueError("Real-ESRGAN input must be a non-empty uint8 BGR image.")
 
-    tile = _adaptive_tile_size(img, tile)
-    pad = int(pad)
+    tile = int(tile)
     if tile < 1:
         raise ValueError("Real-ESRGAN tile size must be at least 1 pixel.")
+    tile = _adaptive_tile_size(img, tile)
+    pad = int(pad)
     if pad < 0:
         raise ValueError("Real-ESRGAN tile padding cannot be negative.")
 
