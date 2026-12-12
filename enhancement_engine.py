@@ -480,7 +480,7 @@ def analyze_image(img):
         who = (f"{len(faces)} face{'s' if len(faces) > 1 else ''} detected" if faces
                else "Portrait region detected")
         sug.append(("🙂", f"{who} → Identity-preserving face care",
-                    "Preserves real facial structure, eyes & hair while keeping skin texture natural."))
+                    "Face reconstruction stays OFF by default; AI upscaling can still synthesize fine facial details."))
     if low_res:
         sug.append(("📐", "Low resolution → 2x/4x AI Upscaling",
                     f"Image is {w}×{h}px ({mp:.2f} MP). 2x Upscaling or 4K improves zoom clarity."))
