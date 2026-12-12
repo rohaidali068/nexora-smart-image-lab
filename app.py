@@ -1024,12 +1024,12 @@ with st.sidebar:
                     st.error(f"Download failed: {exc}")
 
     # Preserved Left Sidebar Section: Optional Portrait GFPGAN (+ CodeFormer option)
-    st.markdown("**🙂 Optional Portrait GFPGAN (Stage 2 Face AI)**")
+    st.markdown("**🙂 Optional AI Face Reconstruction (Stage 2)**")
     st.toggle(
-        "Optional Portrait GFPGAN",
+        "Optional Portrait GFPGAN / CodeFormer",
         key="k_gfpgan",
         disabled=(not AI_READY) or fast_selected,
-        help="Enables Stage 2 face restoration (YuNet 5-point alignment + GFPGAN/CodeFormer). Disabled by default.",
+        help="OFF by default to preserve your original facial identity. GFPGAN/CodeFormer can reconstruct facial details and may subtly change appearance.",
     )
     st.selectbox(
         "Face restoration model",
@@ -1212,6 +1212,9 @@ def run_enhancement(original, info, eff_scale, name, source_key):
             missing_notes.append(deblur_download_note)
         elif want_deblur and not deblur_ready():
             missing_notes.append("NAFNet deblur model (deblurring_nafnet_2025may.onnx) is not installed.")
+        ai_meta_result = ai_meta_box.get("meta") or {}
+        if ai_meta_result.get("deblur_note"):
+            missing_notes.append(ai_meta_result["deblur_note"])
         if want_gfp and not face_model_ready(ss.k_face_model):
             missing_notes.append(f"Face model ({ss.k_face_model}) is not installed yet — click Download in the sidebar.")
         if (is_ultra or is_pro_ai or ss.k_ai) and not ml_available():
