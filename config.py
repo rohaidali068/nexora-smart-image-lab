@@ -25,9 +25,9 @@ DB_PATH = BASE_DIR / "nexora.db"
 # ----------------------------------------------------------------------
 ALLOWED_TYPES = ["jpg", "jpeg", "png", "webp"]
 MAX_UPLOAD_MB = 20
-MAX_INPUT_SIDE = 1280       # bounded working-image limit retained for the current pipeline
+MAX_INPUT_SIDE = 1280       # bounded working-image limit for analysis and non-AI processing
 PREVIEW_MAX_SIDE = 720      # lightweight image used for the main UI preview
-PROCESSING_MAX_SIDE = MAX_INPUT_SIDE  # safe processing cap until full-resolution tiling (Phase 6.2C)
+PROCESSING_MAX_SIDE = MAX_INPUT_SIDE  # AI restoration separately uses the original with adaptive tiles
 MAX_OUTPUT_SIDE = 3840      # allows true 4K export while bounding RAM safely
 UHD_SIDE = 3840             # "4K Export" = 3840 pixels on the longest side
 
