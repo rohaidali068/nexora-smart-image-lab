@@ -28,7 +28,7 @@ def load_original_image(file) -> Image.Image:
         # Apply camera orientation before retaining dimensions or making previews.
         oriented = ImageOps.exif_transpose(source)
         oriented.load()
-        return oriented.convert("RGB").copy()
+        return oriented.convert("RGB")
 
 
 def _bounded_copy(image: Image.Image, max_side: int) -> Image.Image:
