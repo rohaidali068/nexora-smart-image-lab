@@ -367,8 +367,8 @@ DEFAULTS = {
     "k_mode": config.SMART_MODE,
     "k_strength": 62,
     "k_size": "2x Upscaling",
-    "k_face": True,
-    "k_face_light": 40,
+    "k_face": False,
+    "k_face_light": 0,
     "k_hl": 50,
     "k_viv": 62,
     "k_clar": 68,
@@ -382,6 +382,13 @@ DEFAULTS = {
 }
 for _k, _v in DEFAULTS.items():
     st.session_state.setdefault(_k, _v)
+
+# One-time safety migration: old sessions may still hold face-retouch defaults.
+if not st.session_state.get("_face_safety_defaults_v1"):
+    st.session_state.k_face = False
+    st.session_state.k_face_light = 0
+    st.session_state.k_gfpgan = False
+    st.session_state._face_safety_defaults_v1 = True
 
 if st.session_state.k_mode not in config.MODES:
     st.session_state.k_mode = config.SMART_MODE
@@ -492,8 +499,9 @@ def apply_recommended():
     st.session_state.k_mode = rec["mode"] if rec["mode"] in config.MODES else config.SMART_MODE
     st.session_state.k_strength = rec["strength"]
     st.session_state.k_size = rec["size"] if rec["size"] in config.SIZE_OPTIONS else "2x Upscaling"
-    st.session_state.k_face = rec["faces"]
-    st.session_state.k_face_light = rec.get("face_light", 40)
+    # Recommendations must never silently enable face-altering operations.
+    st.session_state.k_face = False
+    st.session_state.k_face_light = 0
     st.session_state.k_hl = rec["highlights"]
     st.session_state.k_viv = rec["vividness"]
     st.session_state.k_clar = rec["clarity"]
@@ -965,14 +973,19 @@ with st.sidebar:
         help="2x Upscaling is fast on CPU. Choose 4K Export for up to 3840px output.",
     )
     fast_selected = st.session_state.k_mode == "Fast Enhancement"
-    st.toggle("Face care (natural skin & identity)", key="k_face", disabled=fast_selected)
+    st.toggle(
+        "Optional face retouching",
+        key="k_face",
+        disabled=fast_selected,
+        help="OFF by default. When enabled, local skin smoothing and sharpening can change facial texture. Keep OFF for strict face preservation.",
+    )
     st.slider(
-        "Face light & whiteness",
+        "Optional face lighting adjustment",
         0,
         100,
         key="k_face_light",
         disabled=(not st.session_state.k_face) or fast_selected,
-        help="Brightens faces and softens harsh facial contrast after enhancement.",
+        help="Changes facial-region brightness. Keep at 0 for strict preservation of the original face and skin tone.",
     )
 
     st.markdown("**🤖 AI Ultra Restore (Stage 1: Real-ESRGAN)**")
@@ -1052,7 +1065,7 @@ with st.sidebar:
             100,
             key="k_codeformer_fidelity",
             disabled=(not st.session_state.k_gfpgan) or fast_selected,
-            help="Higher = closer to original face identity; lower = stronger reconstruction.",
+            help="Higher fidelity may reduce reconstruction, but cannot guarantee identity preservation. Any face reconstruction can change appearance.",
         )
 
     sel_face_model = st.session_state.k_face_model
@@ -1300,7 +1313,7 @@ with tab_enhance:
                     st.markdown(analysis_card_html(info), unsafe_allow_html=True)
                     st.caption(f"Target output: **{out_w} × {out_h}px** • Mode: **{st.session_state.k_mode}**")
                     if info.get("portrait") and info.get("blurry") and not st.session_state.k_gfpgan:
-                        st.info("💡 Blurry face detected: enable **Optional Portrait GFPGAN** (or CodeFormer) in the left sidebar for Stage 2 eye & facial restoration.")
+                        st.info("💡 Blurry face detected. Strict face preservation is active by default. Optional GFPGAN / CodeFormer reconstruction is available in the sidebar, but may change facial appearance.")
                     b1, b2 = st.columns(2)
                     with b1:
                         st.button("🎯 Use recommended settings", on_click=apply_recommended, use_container_width=True)
@@ -1432,7 +1445,7 @@ with tab_about:
                 <li>Create an account or log in (with Remember Me support).</li>
                 <li>Upload an image.</li>
                 <li>Choose an enhancement mode or open Pro Studio.</li>
-                <li>Enable Optional Portrait GFPGAN / CodeFormer for blurry portraits.</li>
+                <li>Keep face reconstruction disabled for strict identity preservation; optional GFPGAN / CodeFormer may change facial appearance.</li>
                 <li>Preview the result and compare before/after up to 400%.</li>
                 <li>Download the final PNG, JPEG, or WEBP image.</li>
               </ol>
