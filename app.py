@@ -23,7 +23,7 @@ import config
 import database
 import edit_studio
 import theme
-from enhancement_engine import analyze_image, enhance_image, smart_ai_needed
+from enhancement_engine import analyze_image, compare_image_quality, enhance_image, smart_ai_needed
 from image_pipeline import (
     create_preview_image,
     create_processing_image,
@@ -717,6 +717,34 @@ def result_summary_html(res):
     gain = after["score"] - before["score"]
     gain_txt = f"+{gain}" if gain >= 0 else str(gain)
 
+    professional_eval = ""
+    evaluation = res.get("quality_evaluation")
+    if res.get("report", {}).get("mode") == config.PROFESSIONAL_MODE and evaluation:
+        before_metrics = evaluation["before"]
+        after_metrics = evaluation["after"]
+        metric_rows = []
+        for key, label in (
+            ("sharpness", "Sharpness"),
+            ("noise", "Noise estimate"),
+            ("edge_detail", "Edge detail"),
+        ):
+            metric_rows.append(
+                f'<div class="nx-row"><span>{label}</span>'
+                f'<span>{before_metrics[key]:.2f} &nbsp;➜&nbsp; {after_metrics[key]:.2f}</span></div>'
+            )
+        resize_note = (
+            "Enhanced image was normalized to the original dimensions for a fair comparison."
+            if evaluation["enhanced_resized_for_comparison"]
+            else "Both images were measured at the same dimensions."
+        )
+        professional_eval = (
+            '<div style="margin-top:.75rem;padding:.7rem .85rem;border:1px solid rgba(145,175,220,.2);border-radius:12px">'
+            '<b>Professional detail evaluation · same-resolution measurements</b>'
+            + "".join(metric_rows)
+            + f'<small style="color:#9db4de">{resize_note} These metrics are diagnostic, not a guarantee of perceived quality.</small>'
+            + '</div>'
+        )
+
     def cls(score):
         return "good" if score >= 75 else ("warn" if score >= 50 else "bad")
 
@@ -725,7 +753,7 @@ def result_summary_html(res):
         f'<div class="nx-row"><span>Overall quality score</span>'
         f'<span><span class="nx-{cls(before["score"])}">{before["score"]}</span> &nbsp;➜&nbsp; '
         f'<span class="nx-{cls(after["score"])}">{after["score"]}</span>'
-        f' &nbsp;<small style="color:#8fd9ff">({gain_txt})</small></span></div>{rows}</div>'
+        f' &nbsp;<small style="color:#8fd9ff">({gain_txt})</small></span></div>{rows}{professional_eval}</div>'
     )
 
 
@@ -1290,6 +1318,10 @@ def run_enhancement(
 
         step_slot.markdown(step_badge_html("Finalizing comparison viewer & downloads..."), unsafe_allow_html=True)
         after_info = analyze_image(enhanced)
+        quality_evaluation = (
+            compare_image_quality(original, enhanced)
+            if is_professional else None
+        )
         save_result(name, original, enhanced, mode, eff_scale)
         viewer_html, viewer_h = build_viewer(original, enhanced)
         ss.result = {
@@ -1309,6 +1341,7 @@ def run_enhancement(
             "name": name,
             "info": info,
             "after_info": after_info,
+            "quality_evaluation": quality_evaluation,
             "viewer_html": viewer_html,
             "viewer_h": viewer_h,
         }
