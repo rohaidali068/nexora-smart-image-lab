@@ -1,0 +1,79 @@
+"""Model-free tests for adaptive Professional Enhancement and face safety."""
+
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from enhancement_engine import (
+    _professional_adaptive_strength,
+    _professional_color_detail,
+)
+from ml_engine import ml_upscale_detailed
+
+
+class ProfessionalAdaptiveProcessingTests(unittest.TestCase):
+    def test_clean_image_uses_reduced_processing_strength(self):
+        strength = _professional_adaptive_strength(
+            {"quality_profile": {"issues": []}}, 0.82
+        )
+        self.assertAlmostEqual(strength, 0.82 * 0.72, places=5)
+
+    def test_detail_loss_preserves_full_recovery_strength(self):
+        strength = _professional_adaptive_strength(
+            {"blurry": True, "quality_profile": {"issues": ["blur"]}},
+            0.82,
+        )
+        self.assertAlmostEqual(strength, 0.82, places=5)
+
+    def test_noisy_portrait_uses_more_conservative_strength(self):
+        strength = _professional_adaptive_strength(
+            {
+                "blurry": True,
+                "noisy": True,
+                "portrait": True,
+                "quality_profile": {"issues": ["blur", "noise"]},
+            },
+            0.82,
+        )
+        self.assertLess(strength, 0.82)
+        self.assertGreaterEqual(strength, 0.35)
+
+    def test_portrait_detail_finish_uses_bounded_output(self):
+        image = np.full((24, 32, 3), 128, dtype=np.uint8)
+        result = _professional_color_detail(
+            image.copy(),
+            {"portrait": True, "noisy": True, "blur_need": 0.6},
+            0.82,
+        )
+        self.assertEqual(result.shape, image.shape)
+        self.assertEqual(result.dtype, np.uint8)
+        np.testing.assert_array_equal(image, np.full_like(image, 128))
+
+
+class ProfessionalFaceProtectionTests(unittest.TestCase):
+    def test_custom_face_protection_blend_is_used_and_reported(self):
+        source = np.full((8, 8, 3), 80, dtype=np.uint8)
+        restored = np.full_like(source, 140)
+        mask = np.full((8, 8), 255, dtype=np.uint8)
+
+        with patch("ml_engine._get_session", return_value=object()), patch(
+            "ml_engine._run_tiled", return_value=restored.copy()
+        ), patch(
+            "ml_engine._build_face_protection_mask", return_value=(mask, 1)
+        ), patch(
+            "ml_engine._adaptive_ai_blend_strength", return_value=0.80
+        ):
+            output, metadata = ml_upscale_detailed(
+                source,
+                scale=1.0,
+                face_protection_blend=0.38,
+            )
+
+        self.assertEqual(output.shape, source.shape)
+        self.assertEqual(metadata["stage1_face_blend"], 0.38)
+        self.assertEqual(metadata["stage1_faces_protected"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
