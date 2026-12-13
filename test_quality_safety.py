@@ -78,6 +78,51 @@ class BackgroundSubjectMemoryTests(unittest.TestCase):
 
 
 
+class BackgroundCompositeMemoryTests(unittest.TestCase):
+    def test_background_composite_matches_reference_pixels(self):
+        image = np.array(
+            [[[20, 80, 140], [200, 120, 40]], [[10, 30, 90], [250, 220, 180]]],
+            dtype=np.uint8,
+        )
+        mask = np.array([[0.0, 0.25], [0.5, 1.0]], dtype=np.float32)
+        original_image = image.copy()
+        original_mask = mask.copy()
+        background = np.array([100, 150, 200], dtype=np.float32)
+        alpha = mask[:, :, None]
+        expected = np.clip(
+            image.astype(np.float32) * alpha
+            + background[None, None, :] * (1.0 - alpha),
+            0,
+            255,
+        ).astype(np.uint8)
+
+        actual = apply_background_replace(
+            image,
+            mask,
+            bg_choice="Custom Color",
+            custom_color="#6496C8",
+        )
+
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(image, original_image)
+        np.testing.assert_array_equal(mask, original_mask)
+
+    def test_composite_preserves_exact_foreground_and_background_endpoints(self):
+        image = np.full((3, 4, 3), [12, 34, 56], dtype=np.uint8)
+        mask = np.zeros((3, 4), dtype=np.float32)
+        mask[:, 0] = 1.0
+
+        result = apply_background_replace(
+            image,
+            mask,
+            bg_choice="Custom Color",
+            custom_color="#C86432",
+        )
+
+        np.testing.assert_array_equal(result[:, 0], image[:, 0])
+        np.testing.assert_array_equal(result[:, 1:], np.array([200, 100, 50], dtype=np.uint8))
+
+
 class PresetBackgroundMemoryTests(unittest.TestCase):
     def _reference_background(self, w, h, preset_name):
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
