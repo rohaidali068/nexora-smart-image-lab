@@ -4,6 +4,7 @@ NEXORA PRO STUDIO: non-destructive manual editing + Real-ESRGAN/NAFNet AI Ultra 
 + separate Background Blur and Background Remover & Changer tools (U2-Net ONNX),
 with direct instant full-resolution Download (no 'Prepare Full Export' step).
 """
+import hashlib
 import io
 import json
 import math
@@ -86,7 +87,31 @@ TOOLS = [
 ]
 
 PREVIEW_SIDE = 1000
+# Keep reusable full-frame arrays bounded for modest-memory laptops. Larger
+# full-resolution exports are processed normally but are not retained in cache.
+CACHE_MAX_PIXELS = 1_500_000
 FORMATS = {"PNG": ("png", "image/png"), "JPEG": ("jpg", "image/jpeg"), "WEBP": ("webp", "image/webp")}
+
+
+def _cache_small_array(cache, key, value, max_pixels=CACHE_MAX_PIXELS):
+    """Retain at most one small image/mask array; never cache large full-res data."""
+    cache.clear()
+    if isinstance(value, np.ndarray) and value.ndim >= 2:
+        if value.shape[0] * value.shape[1] <= max_pixels:
+            cache[key] = value
+    return value
+
+
+def _make_preview_image(image, max_side=PREVIEW_SIDE):
+    """Create a bounded preview without copying or enlarging small images."""
+    if image.width <= max_side and image.height <= max_side:
+        return image
+
+    return ImageOps.contain(
+        image,
+        (int(max_side), int(max_side)),
+        method=Image.LANCZOS,
+    )
 
 BG_CHOICE_OPTIONS = (
     ["Transparent (PNG)"]
@@ -167,9 +192,7 @@ def apply_adjustments(rgb, params, cache=None, cache_tag="prev"):
                 np.ascontiguousarray(out), None, strength, strength, 5 if big else 7, 11 if big else 17
             )
             if cache is not None:
-                if len(cache) > 2:
-                    cache.clear()
-                cache[key] = out
+                _cache_small_array(cache, key, out)
 
     tone_keys = (
         "exposure", "dehaze", "brightness", "gamma", "highlights", "shadows",
@@ -177,7 +200,9 @@ def apply_adjustments(rgb, params, cache=None, cache_tag="prev"):
         "grayscale", "clarity", "sharpness", "blur", "fade", "vignette",
     )
     if all(p[k] == DEFAULTS[k] for k in tone_keys):
-        return np.ascontiguousarray(out.copy())
+        # Avoid a full-frame copy when the input is already contiguous.
+        # Crop/rotate/flip views are still made contiguous when required.
+        return np.ascontiguousarray(out)
 
     x = out.astype(np.float32) / 255.0
 
@@ -260,9 +285,21 @@ def apply_adjustments(rgb, params, cache=None, cache_tag="prev"):
     return np.clip(x * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
 
+def _feather_subject_mask(mask: np.ndarray, feather: int) -> np.ndarray:
+    """Apply adjustable edge feathering to a reusable unfeathered subject mask."""
+    feather = max(0, int(feather))
+    if feather == 0:
+        return mask
+    sigma = float(feather) * 0.65
+    softened = cv2.GaussianBlur(mask, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    return np.clip(softened, 0.0, 1.0).astype(np.float32)
+
+
 def _get_cached_mask(rgb_geom: np.ndarray, params: dict, feather: int, tag: str = "prev"):
     ss = st.session_state
     cache = ss.setdefault("ps_seg_cache", {})
+    # Segmentation is independent of the UI feather slider. Cache the base mask
+    # once, then apply the inexpensive Gaussian edge feather for each setting.
     key = (
         tag,
         ss.get("ps_src_id"),
@@ -275,15 +312,14 @@ def _get_cached_mask(rgb_geom: np.ndarray, params: dict, feather: int, tag: str 
         int(params["crop_bottom"]),
         int(params["crop_left"]),
         int(params["crop_right"]),
-        int(feather),
     )
     if key in cache:
-        return cache[key]
-    mask = segmentation_engine.predict_subject_mask(rgb_geom, edge_feather=int(feather))
-    if len(cache) > 4:
-        cache.clear()
-    cache[key] = mask
-    return mask
+        base_mask = cache[key]
+    else:
+        base_mask = segmentation_engine.predict_subject_mask(rgb_geom, edge_feather=0)
+        # Full-resolution float masks are large. Keep only one bounded preview mask.
+        _cache_small_array(cache, key, base_mask)
+    return _feather_subject_mask(base_mask, feather)
 
 
 def apply_studio_pipeline(rgb_base: np.ndarray, params: dict, tag: str = "prev"):
@@ -291,7 +327,13 @@ def apply_studio_pipeline(rgb_base: np.ndarray, params: dict, tag: str = "prev")
     cache = ss.setdefault("ps_cache", {})
     arr = apply_adjustments(rgb_base, params, cache=cache, cache_tag=tag)
 
-    if params.get("bg_blur_on") or params.get("bg_rem_on"):
+    # Do not run U2-Net when background blur is enabled at zero intensity.
+    # Background removal still requires segmentation regardless of blur settings.
+    needs_segmentation = bool(params.get("bg_rem_on")) or (
+        bool(params.get("bg_blur_on"))
+        and int(params.get("bg_blur_amount", 0)) > 0
+    )
+    if needs_segmentation:
         try:
             feather = (
                 int(params.get("bg_rem_feather", 3))
@@ -329,6 +371,44 @@ def apply_studio_pipeline(rgb_base: np.ndarray, params: dict, tag: str = "prev")
     return arr
 
 
+
+
+def _clear_preview_caches(state):
+    """Release cached preview and measurement results when their source is replaced."""
+    state.pop("ps_preview_cache", None)
+    state.pop("ps_measurement_cache", None)
+
+
+
+def _cached_studio_preview(state, base_image, params, tag="prev"):
+    """Keep one bounded Pro Studio preview result for unchanged inputs."""
+    signature = json.dumps(
+        {
+            "source_id": state.get("ps_src_id"),
+            "base_object": id(base_image),
+            "base_shape": tuple(base_image.shape),
+            "base_dtype": str(base_image.dtype),
+            "ai_applied": bool(state.get("ps_ai_applied")),
+            "params": params,
+            "background_choice": state.get("ps_bg_choice"),
+            "background_color": state.get("ps_bg_hex"),
+            "custom_background": state.get("ps_bg_custom_sig"),
+            "tag": tag,
+        },
+        sort_keys=True,
+        default=str,
+    )
+    cached = state.get("ps_preview_cache")
+    if isinstance(cached, dict) and cached.get("signature") == signature:
+        return cached["image"]
+
+    # Drop the previous preview before computing a new one, keeping only one
+    # preview-sized result in session state.
+    state.pop("ps_preview_cache", None)
+    result = apply_studio_pipeline(base_image, params, tag=tag)
+    state["ps_preview_cache"] = {"signature": signature, "image": result}
+    return result
+
 def suggest_params(info):
     p = dict(DEFAULTS)
     factor = (118.0 / max(info["brightness"], 15.0)) ** 0.75
@@ -364,6 +444,20 @@ def measure(rgb):
     }
 
 
+
+def _cached_measurement(state, image, signature):
+    """Reuse preview measurements until the source or edit settings change."""
+    cached = state.get("ps_measurement_cache")
+    if isinstance(cached, dict) and cached.get("signature") == signature:
+        return cached["value"]
+
+    value = measure(image)
+    state["ps_measurement_cache"] = {
+        "signature": signature,
+        "value": value,
+    }
+    return value
+
 def encode(arr, fmt, quality=95):
     has_alpha = arr.ndim == 3 and arr.shape[2] == 4
     fmt = fmt.upper()
@@ -380,6 +474,12 @@ def encode(arr, fmt, quality=95):
     else:
         raise ValueError("Unsupported format")
     return buf.getvalue()
+
+def image_download_factory(arr, fmt, quality=95):
+    """Encode a Pro Studio export only when its download is requested."""
+    def make_download():
+        return encode(arr, fmt, quality)
+    return make_download
 
 
 # ----------------------------------------------------------------------
@@ -399,13 +499,63 @@ def _coerce(key, value):
     return float(round(v, 3)) if isinstance(default, float) else int(round(v))
 
 
+def _saved_params(state):
+    """Return durable edit settings that survive conditional widget unmounts."""
+    saved = state.get("ps_saved_params")
+    if not isinstance(saved, dict):
+        saved = dict(DEFAULTS)
+        state["ps_saved_params"] = saved
+    else:
+        for key, value in DEFAULTS.items():
+            saved.setdefault(key, value)
+    return saved
+
+
+def _persist_param_value(state, key, value):
+    """Persist one control value independently of its Streamlit widget key."""
+    if key not in DEFAULTS:
+        raise KeyError(f"Unknown Pro Studio parameter: {key}")
+    _saved_params(state)[key] = _coerce(key, value)
+
+
+def _persist_param(key):
+    state = st.session_state
+    _persist_param_value(state, key, state.get("ps_" + key, DEFAULTS[key]))
+
+
+def _set_param_values(state, params):
+    """Synchronize widget keys and durable values from one parameter snapshot."""
+    _clear_preview_caches(state)
+    saved = _saved_params(state)
+    for key in DEFAULTS:
+        value = _coerce(key, params.get(key, DEFAULTS[key]))
+        state["ps_" + key] = value
+        saved[key] = value
+
+
 def _set_params(params):
-    for k in DEFAULTS:
-        st.session_state["ps_" + k] = _coerce(k, params.get(k, DEFAULTS[k]))
+    _set_param_values(st.session_state, params)
+
+
+def _params_from_state(state):
+    """Read the durable parameter store, never transient widget keys."""
+    saved = _saved_params(state)
+    return {k: _coerce(k, saved.get(k, DEFAULTS[k])) for k in DEFAULTS}
+
+
+def _save_tool_widget_values(state, keys):
+    """Commit the currently visible tool controls before their widgets unmount."""
+    saved = _saved_params(state)
+    for key in keys:
+        widget_key = "ps_" + key
+        if widget_key in state:
+            saved[key] = _coerce(key, state[widget_key])
 
 
 def current_params():
-    return {k: _coerce(k, st.session_state.get("ps_" + k, DEFAULTS[k])) for k in DEFAULTS}
+    # Widget keys are temporary: Streamlit may delete them when a tool panel
+    # is hidden. The saved dictionary is the single source of truth.
+    return _params_from_state(st.session_state)
 
 
 def _track_history(params):
@@ -442,9 +592,19 @@ def _redo():
     ss["ps_last"] = dict(nxt)
 
 
+def _reset_param_values(state, keys):
+    """Reset only the selected tool values in both state stores."""
+    _clear_preview_caches(state)
+    saved = _saved_params(state)
+    for key in keys:
+        if key not in DEFAULTS:
+            raise KeyError(f"Unknown Pro Studio parameter: {key}")
+        state["ps_" + key] = DEFAULTS[key]
+        saved[key] = DEFAULTS[key]
+
+
 def _reset_keys(keys):
-    for k in keys:
-        st.session_state["ps_" + k] = DEFAULTS[k]
+    _reset_param_values(st.session_state, keys)
 
 
 def _reset_all():
@@ -456,10 +616,10 @@ def _reset_all():
         ss["ps_ai_note"] = None
         ss["ps_base_full"] = ss.get("ps_orig")
         if ss.get("ps_orig") is not None:
-            prev = ss["ps_orig"].copy()
-            prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+            prev = _make_preview_image(ss["ps_orig"])
             ss["ps_prev_arr"] = np.array(prev)
     ss["ps_export"] = None
+    _clear_preview_caches(ss)
     ss["ps_cache"] = {}
     ss["ps_seg_cache"] = {}
     ss["ps_seg_error"] = None
@@ -483,16 +643,27 @@ def _load_json():
         st.session_state["ps_json_error"] = True
 
 
+def _uploaded_content_signature(prefix, uploaded):
+    """Identify an upload by its bytes, not only its filename and size."""
+    digest = hashlib.sha256(uploaded.getbuffer()).hexdigest()
+    return f"{prefix}:{uploaded.name}:{uploaded.size}:{digest}"
+
+def _clear_custom_background_state(state):
+    """Release a removed or unreadable custom background upload."""
+    state["ps_bg_custom_arr"] = None
+    state["ps_bg_custom_sig"] = None
+
+
 def _set_source(img, name, sig):
     ss = st.session_state
+    _clear_preview_caches(ss)
     rgb_img = img.convert("RGB")
     ss["ps_orig"] = rgb_img
     ss["ps_base_full"] = rgb_img
     ss["ps_ai_applied"] = False
     ss["ps_ai_meta"] = None
     ss["ps_ai_note"] = None
-    prev = rgb_img.copy()
-    prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+    prev = _make_preview_image(rgb_img)
     ss["ps_prev_arr"] = np.array(prev)
     ss["ps_name"] = name
     ss["ps_src_id"] = sig
@@ -516,6 +687,7 @@ def _set_source(img, name, sig):
 
 def _clear_source():
     ss = st.session_state
+    _clear_preview_caches(ss)
     for k in (
         "ps_orig", "ps_base_full", "ps_prev_arr", "ps_name", "ps_src_id",
         "ps_info", "ps_m0", "ps_export", "ps_cache", "ps_seg_cache",
@@ -528,17 +700,32 @@ def _clear_source():
 
 def _render_tool_control(key):
     _, label, lo, hi, default, step, help_txt = META[key]
+    state = st.session_state
     wkey = "ps_" + key
+    saved = _saved_params(state)
+    # Streamlit removes widget state when a conditional tool panel is hidden.
+    # Restore its last value from durable Pro Studio state before recreating it.
+    if wkey not in state:
+        state[wkey] = saved.get(key, default)
+    callback = _persist_param
+    callback_args = (key,)
     if isinstance(default, bool):
-        st.toggle(label, key=wkey, help=help_txt)
+        st.toggle(label, key=wkey, help=help_txt, on_change=callback, args=callback_args)
     elif key == "rotate":
-        st.select_slider(label, options=[0, 90, 180, 270], key=wkey, help=help_txt)
+        st.select_slider(
+            label, options=[0, 90, 180, 270], key=wkey, help=help_txt,
+            on_change=callback, args=callback_args,
+        )
     else:
-        st.slider(label, min_value=lo, max_value=hi, step=step, key=wkey, help=help_txt)
+        st.slider(
+            label, min_value=lo, max_value=hi, step=step, key=wkey,
+            help=help_txt, on_change=callback, args=callback_args,
+        )
 
 
 def _tool_modified(keys):
-    return any(st.session_state.get("ps_" + k, DEFAULTS[k]) != DEFAULTS[k] for k in keys)
+    saved = _saved_params(st.session_state)
+    return any(_coerce(k, saved.get(k, DEFAULTS[k])) != DEFAULTS[k] for k in keys)
 
 
 def _ai_scale_factor(label, w, h):
@@ -583,11 +770,11 @@ def _run_studio_ai(scale_label, model_name, use_deblur, use_gfpgan, gfp_strength
         )
         prog_bar.progress(1.0, text="AI Ultra Restore complete!")
         out_pil = Image.fromarray(np.clip(out_bgr, 0, 255).astype(np.uint8)[:, :, ::-1])
+        _clear_preview_caches(ss)
         ss["ps_base_full"] = out_pil
         ss["ps_ai_applied"] = True
         ss["ps_ai_meta"] = meta
-        prev = out_pil.copy()
-        prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+        prev = _make_preview_image(out_pil)
         ss["ps_prev_arr"] = np.array(prev)
         ss["ps_cache"] = {}
         ss["ps_seg_cache"] = {}
@@ -627,12 +814,13 @@ def _studio(viewer_builder=None):
     ss.setdefault("ps_q", 95)
     ss.setdefault("ps_view_mode", "Live Preview")
     ss.setdefault("ps_active_tool", None)
+    ss.setdefault("ps_tools_menu_open", True)
     ss.setdefault("ps_bg_choice", "Transparent (PNG)")
     ss.setdefault("ps_bg_hex", "#FFFFFF")
 
     params = current_params()
     _track_history(params)
-    edited_prev = apply_studio_pipeline(base_prev, params, tag="prev")
+    edited_prev = _cached_studio_preview(ss, base_prev, params, tag="prev")
 
     fw0, fh0 = base_full.size
     cy0 = int(round(fh0 * params["crop_top"] / 100.0))
@@ -721,25 +909,24 @@ def _studio(viewer_builder=None):
                 exp = {
                     "sig": sig,
                     "fmt": out_fmt,
-                    "data": encode(full_arr, out_fmt, quality),
+                    "array": full_arr,
                     "mime": mime,
                     "name": f"{stem}_pro_studio.{ext}",
                     "size": (full_arr.shape[1], full_arr.shape[0]),
-                    "jpg_data": None if (full_arr.ndim == 3 and full_arr.shape[2] == 4 or out_fmt == "JPEG") else encode(full_arr, "JPEG", 94),
+                    "has_jpeg": not (full_arr.ndim == 3 and full_arr.shape[2] == 4 or out_fmt == "JPEG"),
                     "jpg_name": f"{stem}_pro_studio.jpg",
                 }
                 ss["ps_export"] = exp
-                del full_arr
             except Exception as exc:
                 exp = None
                 st.error(f"Could not prepare download: {exc}")
 
         if exp:
-            if exp.get("jpg_data") is not None:
+            if exp.get("has_jpeg"):
                 d1, d2 = st.columns(2)
                 d1.download_button(
                     f"⬇️ Download {exp['fmt']} ({exp['size'][0]}×{exp['size'][1]})",
-                    data=exp["data"],
+                    data=image_download_factory(exp["array"], exp["fmt"], quality),
                     file_name=exp["name"],
                     mime=exp["mime"],
                     type="primary",
@@ -748,7 +935,7 @@ def _studio(viewer_builder=None):
                 )
                 d2.download_button(
                     f"⬇️ Download JPEG ({exp['size'][0]}×{exp['size'][1]})",
-                    data=exp["jpg_data"],
+                    data=image_download_factory(exp["array"], "JPEG", 94),
                     file_name=exp["jpg_name"],
                     mime="image/jpeg",
                     use_container_width=True,
@@ -757,7 +944,7 @@ def _studio(viewer_builder=None):
             else:
                 st.download_button(
                     f"⬇️ Download {exp['fmt']} ({exp['size'][0]} × {exp['size'][1]})",
-                    data=exp["data"],
+                    data=image_download_factory(exp["array"], exp["fmt"], quality),
                     file_name=exp["name"],
                     mime=exp["mime"],
                     type="primary",
@@ -768,7 +955,18 @@ def _studio(viewer_builder=None):
         with st.expander("📊 Real Image Measurements (Original → Edited)"):
             m0 = ss.get("ps_m0")
             if m0:
-                m1 = measure(edited_prev)
+                measurement_sig = json.dumps(
+                    [
+                        params,
+                        ss.get("ps_src_id"),
+                        bool(ss.get("ps_ai_applied")),
+                        ss.get("ps_bg_choice"),
+                        ss.get("ps_bg_hex"),
+                        ss.get("ps_bg_custom_sig"),
+                    ],
+                    sort_keys=True,
+                )
+                m1 = _cached_measurement(ss, edited_prev, measurement_sig)
                 df = pd.DataFrame(
                     {
                         "Metric": list(m0.keys()),
@@ -782,29 +980,35 @@ def _studio(viewer_builder=None):
     # RIGHT COLUMN – TOOLS PANEL (Single-active-tool accordion)
     # ==================================================================
     with right:
-        st.markdown("### 🛠️ Editing Tools")
-        st.caption("Select a tool to open its controls. Preview updates automatically from the original source.")
-
         active = ss.get("ps_active_tool")
+        menu_open = bool(ss.get("ps_tools_menu_open", True))
+
+        if st.button("🛠️ All Tools" if active is not None else "🛠️ Tools", key="ps_tools_menu_button", use_container_width=True):
+            ss["ps_active_tool"] = None
+            ss["ps_tools_menu_open"] = True
+            st.rerun()
+
+        if menu_open:
+            st.caption("Choose one tool. Only that tool’s controls will open.")
+            with st.container(border=True):
+                for tool_id, tool_label, tool_keys in TOOLS:
+                    modified = (
+                        bool(ss.get("ps_ai_applied"))
+                        if tool_id == "ai_restore"
+                        else _tool_modified(tool_keys)
+                    )
+                    badge = " ●" if modified else ""
+                    if st.button(
+                        f"{tool_label}{badge}",
+                        key=f"ps_btn_tool_{tool_id}",
+                        use_container_width=True,
+                    ):
+                        ss["ps_active_tool"] = tool_id
+                        ss["ps_tools_menu_open"] = False
+                        st.rerun()
 
         for tool_id, tool_label, tool_keys in TOOLS:
             is_open = active == tool_id
-            modified = (
-                bool(ss.get("ps_ai_applied"))
-                if tool_id == "ai_restore"
-                else _tool_modified(tool_keys)
-            )
-            badge = " ●" if modified else ""
-            arrow = "▾ " if is_open else "▸ "
-
-            if st.button(
-                f"{arrow}{tool_label}{badge}",
-                key=f"ps_btn_tool_{tool_id}",
-                use_container_width=True,
-            ):
-                ss["ps_active_tool"] = None if is_open else tool_id
-                st.rerun()
-
             if is_open:
                 with st.container(border=True):
                     if tool_id == "bg_blur":
@@ -833,7 +1037,7 @@ def _studio(viewer_builder=None):
                             elif bg_choice == "Custom Uploaded Image":
                                 cbg = st.file_uploader("Upload replacement background image", type=None, key="ps_bg_upload")
                                 if cbg is not None:
-                                    csig = f"{cbg.name}:{cbg.size}"
+                                    csig = _uploaded_content_signature("bg", cbg)
                                     if csig != ss.get("ps_bg_custom_sig"):
                                         try:
                                             bg_im = ImageOps.exif_transpose(Image.open(cbg)).convert("RGB")
@@ -841,7 +1045,11 @@ def _studio(viewer_builder=None):
                                             ss["ps_bg_custom_arr"] = np.array(bg_im)
                                             ss["ps_bg_custom_sig"] = csig
                                         except Exception as exc:
+                                            _clear_custom_background_state(ss)
                                             st.error(f"Could not read background image: {exc}")
+                                else:
+                                    # Do not keep applying a previous background after its upload is removed.
+                                    _clear_custom_background_state(ss)
                             for k in ("bg_rem_feather", "bg_rem_scale", "bg_rem_x", "bg_rem_y"):
                                 _render_tool_control(k)
 
@@ -915,8 +1123,7 @@ def _studio(viewer_builder=None):
                                 ss["ps_ai_meta"] = None
                                 ss["ps_ai_note"] = None
                                 ss["ps_base_full"] = ss["ps_orig"]
-                                prev = ss["ps_orig"].copy()
-                                prev.thumbnail((PREVIEW_SIDE, PREVIEW_SIDE), Image.LANCZOS)
+                                prev = _make_preview_image(ss["ps_orig"])
                                 ss["ps_prev_arr"] = np.array(prev)
                                 ss["ps_cache"] = {}
                                 ss["ps_seg_cache"] = {}
@@ -954,7 +1161,11 @@ def _studio(viewer_builder=None):
                             type="primary",
                             use_container_width=True,
                         ):
+                            # Save this tool's live widget values before Streamlit
+                            # removes its conditional widget keys on the next rerun.
+                            _save_tool_widget_values(ss, tool_keys)
                             ss["ps_active_tool"] = None
+                            ss["ps_tools_menu_open"] = True
                             st.rerun()
 
         with st.expander("🗂️ Save / Load Studio Presets (.json)"):
@@ -989,7 +1200,7 @@ def render(viewer_builder=None, load_image=None, enhanced_result=None):
             if ss.get("ps_src_id"):
                 _clear_source()
         else:
-            sig = f"up:{up.name}:{up.size}"
+            sig = _uploaded_content_signature("up", up)
             if sig != ss.get("ps_src_id"):
                 try:
                     img = load_image(up) if load_image else Image.open(up).convert("RGB")

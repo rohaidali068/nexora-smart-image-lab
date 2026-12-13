@@ -10,9 +10,28 @@ from pathlib import Path
 import config
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """SQLite connection that also closes when used as a context manager.
+
+    sqlite3.Connection.__exit__ commits or rolls back, but does not close the
+    connection. Closing here prevents file locks from surviving a with-block,
+    especially on Windows where open database files cannot be removed.
+    """
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
+
+
 def get_connection():
-    """Open a SQLite connection with dictionary-like Row access."""
-    conn = sqlite3.connect(config.DB_PATH, check_same_thread=False)
+    """Open a SQLite connection with Row access and deterministic cleanup."""
+    conn = sqlite3.connect(
+        config.DB_PATH,
+        check_same_thread=False,
+        factory=_ClosingConnection,
+    )
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -113,6 +132,7 @@ def init_db():
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL AND email != ''"
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_history_owner ON history(owner)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_history_expiry ON history(expires_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_email)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_login_history_user ON login_history(user_email)")
 
@@ -248,71 +268,116 @@ def add_record(
 
 
 def get_history(limit=30, owner=None):
-    """Return newest records first. Strictly scoped when owner is provided."""
+    """Return history only for an explicitly supplied signed-in owner."""
+    if not owner:
+        return []
     cleanup_expired()
+    safe_limit = max(1, min(int(limit), 100))
     with get_connection() as conn:
-        if owner is None:
-            rows = conn.execute(
-                "SELECT * FROM history ORDER BY id DESC LIMIT ?",
-                (int(limit),),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM history WHERE owner = ? ORDER BY id DESC LIMIT ?",
-                (owner, int(limit)),
-            ).fetchall()
+        rows = conn.execute(
+            "SELECT * FROM history WHERE owner = ? ORDER BY id DESC LIMIT ?",
+            (owner, safe_limit),
+        ).fetchall()
     return rows
 
 
+def _managed_image_path(path):
+    """Resolve a stored image path and accept only NEXORA upload/output folders."""
+    if not path:
+        return None
+    try:
+        candidate = Path(path).resolve()
+        allowed_roots = (
+            Path(config.UPLOAD_DIR).resolve(),
+            Path(config.OUTPUT_DIR).resolve(),
+        )
+        if any(candidate != root and candidate.is_relative_to(root) for root in allowed_roots):
+            return candidate
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+    return None
+
+
 def _delete_files(*paths):
-    for p in paths:
-        if not p:
+    """Delete only image files inside the app's managed upload/output directories."""
+    for raw_path in paths:
+        managed = _managed_image_path(raw_path)
+        if managed is None:
             continue
         try:
-            Path(p).unlink(missing_ok=True)
-        except Exception:
+            managed.unlink(missing_ok=True)
+        except OSError:
             pass
 
 
+def health_check():
+    """Return a small, read-only SQLite integrity and schema diagnostic."""
+    required_tables = {"history", "users", "user_sessions", "login_history"}
+    try:
+        with get_connection() as conn:
+            integrity_row = conn.execute("PRAGMA quick_check").fetchone()
+            integrity = integrity_row[0] if integrity_row else "unknown"
+            tables = {
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            missing_tables = sorted(required_tables - tables)
+            return {
+                "ok": integrity == "ok" and not missing_tables,
+                "integrity": integrity,
+                "missing_tables": missing_tables,
+                "database_path": str(config.DB_PATH),
+            }
+    except (sqlite3.Error, OSError) as exc:
+        return {
+            "ok": False,
+            "integrity": "error",
+            "missing_tables": sorted(required_tables),
+            "error": str(exc),
+            "database_path": str(config.DB_PATH),
+        }
+
+
 def delete_record(record_id, owner=None):
-    """Delete one record and its image files, verifying owner when provided."""
+    """Delete one record only when its signed-in owner is explicitly supplied."""
+    if not owner:
+        return False
     with get_connection() as conn:
-        if owner is not None:
-            row = conn.execute(
-                "SELECT original_path, enhanced_path FROM history WHERE id = ? AND owner = ?",
-                (int(record_id), owner),
-            ).fetchone()
-            if row:
-                _delete_files(row["original_path"], row["enhanced_path"])
-                conn.execute(
-                    "DELETE FROM history WHERE id = ? AND owner = ?",
-                    (int(record_id), owner),
-                )
-        else:
-            row = conn.execute(
-                "SELECT original_path, enhanced_path FROM history WHERE id = ?",
-                (int(record_id),),
-            ).fetchone()
-            if row:
-                _delete_files(row["original_path"], row["enhanced_path"])
-            conn.execute("DELETE FROM history WHERE id = ?", (int(record_id),))
+        row = conn.execute(
+            "SELECT original_path, enhanced_path FROM history WHERE id = ? AND owner = ?",
+            (int(record_id), owner),
+        ).fetchone()
+        if not row:
+            return False
+        paths = (row["original_path"], row["enhanced_path"])
+        conn.execute(
+            "DELETE FROM history WHERE id = ? AND owner = ?",
+            (int(record_id), owner),
+        )
+    # Remove files only after the database deletion commits successfully.
+    _delete_files(*paths)
+    return True
 
 
 def cleanup_expired():
-    """Delete expired history images and expired persistent sessions."""
+    """Delete expired history records, then remove their managed image files."""
     now = datetime.now().isoformat(timespec="seconds")
-    removed = 0
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT id, original_path, enhanced_path FROM history WHERE expires_at <= ?",
             (now,),
         ).fetchall()
         for row in rows:
-            _delete_files(row["original_path"], row["enhanced_path"])
             conn.execute("DELETE FROM history WHERE id = ?", (row["id"],))
-            removed += 1
         conn.execute(
             "DELETE FROM user_sessions WHERE expires_at <= ? OR revoked = 1",
             (now,),
         )
-    return removed
+    # Database changes are committed before file cleanup. A failed unlink may
+    # leave an orphan file, but cannot leave a history row pointing to a file
+    # that was already deleted by this cleanup pass.
+    for row in rows:
+        _delete_files(row["original_path"], row["enhanced_path"])
+    return len(rows)

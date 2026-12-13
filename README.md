@@ -1,105 +1,117 @@
 # ✨ NEXORA Smart Image Lab
 
-An AI-powered web app that improves photo quality: it sharpens blurry images, removes noise, restores old photos and upscales low-resolution pictures, with a Remini-style before/after comparison.
+**AI-Based Smart Image Enhancement & Processing Platform**
 
-**Final Year Project, BSCS, NUML University, Peshawar Campus**
+NEXORA is a BSCS Final Year Project built with Python and Streamlit. It combines image analysis, OpenCV-based processing, and optional ONNX AI super-resolution with a professional before/after viewer and Pro Studio workspace.
 
----
+**Project:** BSCS, NUML University, Peshawar Campus
 
-## Features
+## Main Features
 
-- 📤 Upload JPG, PNG or WEBP photos
-- 🎛️ 6 enhancement modes: Auto Enhance, Sharpen, Denoise, Old Photo Restore, Portrait Boost, Colorful Pop
-- 🔍 Upscale 2x or 4x
-- 🙂 Face detection with gentle skin smoothing and detail sharpening
-- ↔️ Draggable before/after comparison slider
-- ⬇️ Download the result as PNG or JPEG
-- 🕘 History tab with download and delete
-- 🗑️ Automatic deletion of images after 48 hours
-- 🤖 Optional AI model mode (`ml_engine.py`)
+- Upload JPG, JPEG, PNG, and WEBP images (maximum 20 MB).
+- Smart Auto, Fast, HD, Ultra HD, Professional AI Restoration, Professional Enhancement, Portrait, and Old Photo modes.
+- Dedicated Professional Enhancement workflow using the Best Quality Real-ESRGAN model when available.
+- Conservative face-region blending in Professional Enhancement; no GFPGAN/CodeFormer face reconstruction in this mode.
+- 2×, 4× (subject to the 3840px output cap), and 4K export options.
+- Full-resolution before/after comparison with zoom and download.
+- Pro Studio editing tools, background workflows, and deferred high-resolution downloads.
+- Per-account enhancement history with manual delete and 48-hour image retention.
+- SQLite-backed accounts, settings, login history, and remembered sessions.
 
-## Tech Stack
+## Technology
 
-| Part | Technology |
+| Area | Technology |
 |---|---|
-| Language | Python 3.12 |
-| Web interface | Streamlit |
+| Application | Python 3.12, Streamlit |
 | Image processing | OpenCV, Pillow, NumPy |
-| Database | SQLite |
+| AI inference | ONNX Runtime, Real-ESRGAN and optional restoration models |
+| Data storage | SQLite |
+| Authentication | bcrypt password hashing and hashed session tokens |
+| Source control | GitHub |
+
+OpenCV operations are conventional image-processing steps; they are not described as AI inference.
 
 ## Project Structure
 
 ```
 nexora-smart-image-lab/
-├── app.py                  # Streamlit interface (upload, compare, download, history)
-├── enhancement_engine.py   # Classic image enhancement (OpenCV)
-├── ml_engine.py            # AI model enhancement (optional)
-├── database.py             # SQLite history + 48-hour auto cleanup
-├── config.py               # Settings and limits
-├── requirements.txt        # Python libraries
-├── README.md               # This file
-├── assets/                 # Logo and static files
-├── uploads/                # Original images (temporary)
-├── outputs/                # Enhanced images (temporary)
-└── .streamlit/
-    └── config.toml         # Streamlit theme settings
+├── app.py
+├── auth.py
+├── config.py
+├── database.py
+├── edit_studio.py
+├── enhancement_engine.py
+├── image_pipeline.py
+├── ml_engine.py
+├── theme.py
+├── requirements.txt
+├── test_*.py
+├── uploads/          # temporary original images
+├── outputs/          # temporary enhanced images
+└── models/           # local ONNX model files
 ```
 
-## Installation
+## Run Locally (Windows / PowerShell)
 
-1. **Open the project folder** in VS Code.
-
-2. **Create and activate a virtual environment** (Windows):
-
-   ```
-   python -m venv venv
-   venv\Scripts\activate
-   ```
-
-3. **Install the libraries:**
-
-   ```
-   pip install -r requirements.txt
-   ```
-
-## Run the App
-
-```
-streamlit run app.py
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+python -m unittest discover -v
+python -m streamlit run app.py
 ```
 
-The app opens in your browser at `http://localhost:8501`.
+If PowerShell blocks virtual-environment activation, run the Python executable directly:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m unittest discover -v
+.\.venv\Scripts\python.exe -m streamlit run app.py
+```
 
 ## How to Use
 
-1. Upload a photo.
-2. Pick an enhancement mode, strength and upscale size in the sidebar.
-3. Click **Enhance Image**.
-4. Drag the slider to compare the original and the enhanced photo.
-5. Download the result or find it later in the **History** tab.
+1. Create an account or log in.
+2. Upload a supported image.
+3. Review the image analysis and recommended processing plan.
+4. Choose an enhancement mode and output resolution.
+5. Select **Enhance Image** and follow the live processing status.
+6. Compare the original and enhanced image, zoom in, and download.
+7. Find saved results in History or continue editing in Pro Studio.
 
-## How It Works
+## Image and Face Safety
 
-1. **Preprocessing:** the image is rotated correctly (EXIF) and resized to a safe size.
-2. **Enhancement:** the selected mode combines denoising, sharpening, contrast (CLAHE), brightness, color correction and saturation.
-3. **Face enhancement:** faces are detected with a Haar cascade, then smoothed and sharpened with a soft mask.
-4. **Upscaling:** Lanczos resizing followed by sharpening.
-5. **Storage:** results are saved with SQLite and removed automatically after 48 hours.
+- Face reconstruction is optional and OFF by default.
+- Professional Enhancement disables Stage 2 face reconstruction and uses conservative face-region blending.
+- AI super-resolution can still synthesize or alter fine details, including facial details. No automated pipeline can guarantee exact identity preservation.
+- Use the original image as the reference and inspect faces at full resolution before keeping an export.
 
-## Limitations
+## Storage and Retention
 
-- The classic engine improves quality but cannot invent new detail the way a deep-learning model can.
-- Very large images are resized to keep memory usage safe on average laptops.
-- Face detection works best on front-facing faces.
+- History images are stored under the app's `uploads/` and `outputs/` directories.
+- History entries are associated with the signed-in account.
+- Original and enhanced history images are automatically removed after 48 hours; users can also delete records manually.
+- The local SQLite database is `nexora.db`.
+- The History tab provides a SQLite integrity/schema check.
 
-## Future Improvements
+## Deployment Notes
 
-- Deep-learning super-resolution (Real-ESRGAN)
-- Face restoration (GFPGAN)
-- User accounts and login
-- Batch processing of multiple photos
+Read [DEPLOYMENT.md](DEPLOYMENT.md) before deploying.
 
-## Author
+**Important:** Streamlit Community Cloud's local filesystem and SQLite database are not durable storage. App restarts or redeployments can remove local accounts, sessions, uploaded images, model files, and history. Use a managed persistent database and object storage before promising permanent user accounts or history.
 
-**Rohaid Ali**
-BSCS, NUML University, Peshawar Campus
+## Tests
+
+Run the complete regression suite before deployment:
+
+```powershell
+python -m unittest discover -v
+```
+
+The test suite covers image pipelines, AI safety helpers, quality evaluation, Professional Enhancement behavior, Pro Studio state, and database/history behavior.
+
+## Project Author
+
+**Rohaid Ali**  
+BS Computer Science, NUML University, Peshawar Campus

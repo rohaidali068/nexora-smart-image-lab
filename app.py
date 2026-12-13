@@ -6,8 +6,10 @@ Run locally with:  python -m streamlit run app.py
 """
 import base64
 import gc
+import hashlib
 import io
 import json
+import os
 import time
 import uuid
 from datetime import datetime
@@ -22,7 +24,12 @@ import config
 import database
 import edit_studio
 import theme
-from enhancement_engine import analyze_image, enhance_image, smart_ai_needed
+from enhancement_engine import analyze_image, compare_image_quality, enhance_image, smart_ai_needed
+from image_pipeline import (
+    create_preview_image,
+    create_processing_image,
+    load_original_image,
+)
 
 try:
     from ml_engine import (
@@ -331,6 +338,28 @@ div[data-testid="stExpander"] { border: 1px solid rgba(110,160,255,.35); border-
   border: 1px solid rgba(110,160,255,.4); border-radius: 16px; padding: .85rem; margin-bottom: .9rem;
   background: rgba(11, 20, 51, .65);
 }
+.nx-workflow {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+  margin: .35rem 0 1.1rem 0;
+}
+.nx-workflow-step {
+  display: flex; align-items: flex-start; gap: .7rem; padding: .8rem .9rem;
+  border: 1px solid rgba(110,160,255,.28); border-radius: 14px;
+  background: linear-gradient(145deg, rgba(17,32,80,.86), rgba(11,20,51,.78));
+}
+.nx-workflow-step .n {
+  display: grid; place-items: center; width: 28px; height: 28px; flex: none;
+  border-radius: 9px; color: #dff4ff; font-weight: 800;
+  background: rgba(56,189,248,.16); border: 1px solid rgba(56,189,248,.4);
+}
+.nx-workflow-step b { display: block; color: #fff; font-size: .9rem; }
+.nx-workflow-step small { display: block; color: #9db4de; line-height: 1.4; margin-top: 2px; }
+div[data-testid="stProgress"] > div > div > div {
+  background: linear-gradient(90deg, #38bdf8, #6a8bff, #a78bfa);
+}
+@media (max-width: 720px) {
+  .nx-workflow { grid-template-columns: 1fr; }
+}
 
 @media (max-width: 900px) {
   .block-container { padding-top: 1rem; padding-left: .75rem; padding-right: .75rem; }
@@ -363,6 +392,11 @@ if "initialized" not in st.session_state:
     st.session_state.analysis = None
     st.session_state.proc_sig = None
 
+# Cached, bounded derivatives of the current upload. These avoid repeating
+# preview and processing resizes on every Streamlit rerun.
+for _key in ("upload_preview", "upload_processing", "upload_derivatives_key"):
+    st.session_state.setdefault(_key, None)
+
 DEFAULTS = {
     "k_mode": config.SMART_MODE,
     "k_strength": 62,
@@ -374,6 +408,7 @@ DEFAULTS = {
     "k_clar": 68,
     "k_ai": True,
     "k_ai_model": DEFAULT_MODEL,
+    "k_professional_quality": "Best Quality",
     "k_deblur": False,
     "k_gfpgan": False,
     "k_face_model": FACE_MODELS[0],
@@ -401,38 +436,34 @@ if st.session_state.k_face_model not in FACE_MODELS:
 
 
 def load_image(file) -> Image.Image:
-    """Decode an upload with bounded dimensions before creating the RGB working copy."""
-    try:
-        file.seek(0)
-    except Exception:
-        pass
-
-    with Image.open(file) as source:
-        fmt = (source.format or "").upper()
-        if fmt and fmt not in ("JPEG", "JPG", "PNG", "WEBP", "MPO"):
-            raise ValueError(f"Unsupported format ({fmt}). Please upload PNG, JPG, JPEG, or WEBP.")
-
-        # JPEG draft mode asks Pillow's decoder for a smaller working image where supported.
-        # The thumbnail step also happens before RGB conversion to reduce peak RAM usage.
-        try:
-            source.draft("RGB", (config.MAX_INPUT_SIDE, config.MAX_INPUT_SIDE))
-        except Exception:
-            pass
-
-        img = ImageOps.exif_transpose(source)
-        img.thumbnail((config.MAX_INPUT_SIDE, config.MAX_INPUT_SIDE), Image.Resampling.LANCZOS)
-        return img.convert("RGB")
+    """Load and retain the EXIF-corrected original at its full uploaded resolution."""
+    return load_original_image(file)
 
 
-def image_to_bytes(img: Image.Image, fmt: str = "PNG") -> bytes:
-    """Encode an image once without making an unnecessary RGB copy."""
+def image_to_buffer(img: Image.Image, fmt: str = "PNG") -> io.BytesIO:
+    """Encode an image into a seekable buffer only when a download is requested."""
     buf = io.BytesIO()
     rgb = img if img.mode == "RGB" else img.convert("RGB")
     if fmt.upper() in ("JPG", "JPEG"):
         rgb.save(buf, "JPEG", quality=95, subsampling=0)
     else:
         rgb.save(buf, "PNG", compress_level=1)
-    return buf.getvalue()
+    buf.seek(0)
+    return buf
+
+
+def image_download_factory(img: Image.Image, fmt: str):
+    """Create Streamlit's zero-argument deferred download callback."""
+    def make_download():
+        return image_to_buffer(img, fmt)
+    return make_download
+
+
+def file_download_factory(path: Path):
+    """Read a history image only when its download button is clicked."""
+    def make_download():
+        return path.read_bytes()
+    return make_download
 
 
 def to_data_uri(img: Image.Image, fmt: str = "JPEG", quality: int = 90) -> str:
@@ -457,25 +488,40 @@ def target_scale(size_label, w, h):
         s = config.UHD_SIDE / float(max(w, h))
     else:
         s = 1.0
-    return max(1.0, min(s, config.MAX_OUTPUT_SIDE / float(max(w, h))))
+    max_side = max(1, int(max(w, h)))
+    return max(1.0 / max_side, min(s, config.MAX_OUTPUT_SIDE / float(max_side)))
 
 
 def save_result(name, before, after, mode, scale):
-    rid = uuid.uuid4().hex[:10]
+    """Persist both images and the history row as one recoverable operation."""
+    rid = uuid.uuid4().hex
     original_path = config.UPLOAD_DIR / f"{rid}_original.jpg"
     enhanced_path = config.OUTPUT_DIR / f"{rid}_enhanced.jpg"
-    before.save(original_path, "JPEG", quality=90)
-    after.save(enhanced_path, "JPEG", quality=94, subsampling=0)
-    database.add_record(
-        name,
-        mode,
-        int(round(scale)),
-        str(original_path),
-        str(enhanced_path),
-        owner=auth.current_owner(),
-        output_width=after.width,
-        output_height=after.height,
-    )
+    original_tmp = config.UPLOAD_DIR / f".{rid}_original.tmp"
+    enhanced_tmp = config.OUTPUT_DIR / f".{rid}_enhanced.tmp"
+
+    try:
+        before.save(original_tmp, format="JPEG", quality=90)
+        after.save(enhanced_tmp, format="JPEG", quality=94, subsampling=0)
+        os.replace(original_tmp, original_path)
+        os.replace(enhanced_tmp, enhanced_path)
+        return database.add_record(
+            name,
+            mode,
+            int(round(scale)),
+            str(original_path),
+            str(enhanced_path),
+            owner=auth.current_owner(),
+            output_width=after.width,
+            output_height=after.height,
+        )
+    except Exception:
+        for path in (original_tmp, enhanced_tmp, original_path, enhanced_path):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 @st.cache_data(show_spinner=False, max_entries=24)
@@ -605,12 +651,17 @@ LOADING_TEMPLATE = """
 }
 @keyframes nxLMsg { 0% { opacity: 0; transform: translateY(8px); } 3%,14% { opacity: 1; transform: translateY(0); } 17%,100% { opacity: 0; transform: translateY(-6px); } }
 #nx-load .bar { height: 6px; border-radius: 99px; margin-top: 1.15rem; background: rgba(255,255,255,.12); overflow: hidden; }
+#nx-load .nx-percent { margin: .55rem auto 0; color: #e0f2fe; font-size: .82rem; font-weight: 700; letter-spacing: .04em; }
+#nx-load .nx-percent-track { height: 5px; max-width: 250px; margin: .35rem auto 0; border-radius: 99px; background: rgba(255,255,255,.13); overflow: hidden; }
+#nx-load .nx-percent-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg,#38bdf8,#a78bfa); transition: width .2s ease; }
 #nx-load .bar span { display: block; height: 100%; width: 42%; border-radius: 99px; background: linear-gradient(90deg, #38bdf8, #6a8bff, #a78bfa); animation: nxLBar 1.5s ease-in-out infinite; }
 @keyframes nxLBar { 0% { margin-left: -42%; } 100% { margin-left: 100%; } }
 </style>
 <div id="nx-load"><div class="box">
   <div class="brand">NEXORA SMART IMAGE LAB</div>
   <div class="spin"><div class="r"></div><div class="r r2"></div>__LOGO__</div>
+  <div class="nx-percent"><span>__PERCENT__%</span> complete</div>
+  <div class="nx-percent-track"><div class="nx-percent-fill" style="width:__PERCENT__%"></div></div>
   <h2>NEXORA IS WORKING ON YOUR IMAGE...</h2>
   <div class="msgs">
     <span style="animation-delay:0s">Analyzing your image...</span>
@@ -625,13 +676,17 @@ LOADING_TEMPLATE = """
 """
 
 
-def loading_html():
+def loading_html(percent: float = 3):
     logo = ""
     if logo_img is not None:
         small = logo_img.copy()
         small.thumbnail((180, 180), Image.LANCZOS)
         logo = f'<img src="{to_data_uri(small)}">'
-    return LOADING_TEMPLATE.replace("__LOGO__", logo)
+    pct = max(0, min(100, int(round(float(percent)))))
+    return (
+        LOADING_TEMPLATE.replace("__LOGO__", logo)
+        .replace("__PERCENT__", str(pct))
+    )
 
 
 def step_badge_html(text: str, pct: float = None):
@@ -643,6 +698,29 @@ def step_badge_html(text: str, pct: float = None):
         'box-shadow:0 8px 28px rgba(0,0,0,.55);max-width:90vw;text-align:center;">'
         f'⚡ {text}{pct_txt}</div>'
     )
+
+def _processing_error_message(error):
+    """Translate common processing failures into actionable, user-safe guidance."""
+    detail = str(error or "Unknown processing error")
+    lowered = detail.lower()
+    if "memoryerror" in lowered or "out of memory" in lowered or "cannot allocate memory" in lowered:
+        return (
+            "Your computer ran out of available memory while processing this image. "
+            "Try Original Resolution or 2x output, close other applications, and retry."
+        )
+    if "onnxruntime" in lowered or "pad node" in lowered or "executionprovider" in lowered:
+        return (
+            "The AI model could not complete this image. Retry with AI disabled or choose "
+            "a smaller output. Professional Enhancement keeps its dedicated model isolated."
+        )
+    if "database" in lowered or "sqlite" in lowered or "disk is full" in lowered:
+        return (
+            "The image was processed, but NEXORA could not safely save its history record. "
+            "Check available disk space and the local database, then retry."
+        )
+    if "decompression bomb" in lowered or "cannot identify image" in lowered or "image file is truncated" in lowered:
+        return "NEXORA could not read this image safely. Try exporting it again as JPG or PNG and upload it once more."
+    return "NEXORA could not finish this operation. Retry once; if it happens again, share the technical details below."
 
 
 # ----------------------------------------------------------------------
@@ -678,13 +756,23 @@ def analysis_card_html(info):
         f'<li><span class="nx-ico">{ic}</span><div><b>{title}</b><br><small>{text}</small></div></li>'
         for ic, title, text in info["suggestions"]
     )
+    profile = info.get("quality_profile", {})
+    operations = profile.get("operations", [])
+    plan_items = "".join(f"<li>{item}</li>" for item in operations)
+    plan_html = (
+        '<div style="margin-top:.85rem;padding:.75rem .9rem;border:1px solid rgba(145,175,220,.2);border-radius:12px">'
+        f'<b>🧭 Recommended processing plan · {profile.get("processing_level", "Balanced")}</b>'
+        f'<ul style="margin:.45rem 0 .35rem 1.1rem">{plan_items}</ul>'
+        f'<small style="color:#9db4de">{profile.get("summary", "Target corrections to the measured image issues.")}</small>'
+        '</div>'
+    ) if profile else ""
     return (
         '<div class="nx-card"><div class="nx-top">'
         f'<div class="nx-score" style="background:{ring}"><div class="nx-score-in"><b>{score}</b><small>/ 100</small></div></div>'
         '<div><h3>🔬 AI Smart Image Analysis</h3>'
         '<span style="color:#9db4de;font-size:.86rem">Measured metrics & recommended operations</span></div></div>'
         f'<div style="margin-top:.7rem">{chips}</div>'
-        f'<ul class="nx-sug">{sug}</ul></div>'
+        f'<ul class="nx-sug">{sug}</ul>{plan_html}</div>'
     )
 
 
@@ -699,6 +787,42 @@ def result_summary_html(res):
     gain = after["score"] - before["score"]
     gain_txt = f"+{gain}" if gain >= 0 else str(gain)
 
+    professional_eval = ""
+    evaluation = res.get("quality_evaluation")
+    if res.get("report", {}).get("mode") == config.PROFESSIONAL_MODE and evaluation:
+        before_metrics = evaluation["before"]
+        after_metrics = evaluation["after"]
+        metric_rows = []
+        for key, label in (
+            ("sharpness", "Sharpness"),
+            ("noise", "Noise estimate"),
+            ("edge_detail", "Edge detail"),
+        ):
+            metric_rows.append(
+                f'<div class="nx-row"><span>{label}</span>'
+                f'<span>{before_metrics[key]:.2f} &nbsp;➜&nbsp; {after_metrics[key]:.2f}</span></div>'
+            )
+        resize_note = (
+            "Enhanced image was normalized to the original dimensions for a fair comparison."
+            if evaluation["enhanced_resized_for_comparison"]
+            else "Both images were measured at the same dimensions."
+        )
+        signal_rows = "".join(
+            f'<li>{signal}</li>' for signal in evaluation.get("signals", [])
+        )
+        assessment = evaluation.get(
+            "assessment", "Review the original and enhanced images side by side."
+        )
+        professional_eval = (
+            '<div style="margin-top:.75rem;padding:.7rem .85rem;border:1px solid rgba(145,175,220,.2);border-radius:12px">'
+            '<b>Professional detail evaluation · same-resolution measurements</b>'
+            + "".join(metric_rows)
+            + f'<p style="margin:.55rem 0 .25rem"><b>{assessment}</b></p>'
+            + f'<ul style="margin:.25rem 0 .45rem 1.1rem">{signal_rows}</ul>'
+            + f'<small style="color:#9db4de">{resize_note} These metrics are diagnostic, not a guarantee of perceived quality. Higher sharpness or edge detail can also reflect oversharpening.</small>'
+            + '</div>'
+        )
+
     def cls(score):
         return "good" if score >= 75 else ("warn" if score >= 50 else "bad")
 
@@ -707,19 +831,37 @@ def result_summary_html(res):
         f'<div class="nx-row"><span>Overall quality score</span>'
         f'<span><span class="nx-{cls(before["score"])}">{before["score"]}</span> &nbsp;➜&nbsp; '
         f'<span class="nx-{cls(after["score"])}">{after["score"]}</span>'
-        f' &nbsp;<small style="color:#8fd9ff">({gain_txt})</small></span></div>{rows}</div>'
+        f' &nbsp;<small style="color:#8fd9ff">({gain_txt})</small></span></div>{rows}{professional_eval}</div>'
     )
 
 
 def stats_html(res):
     b, a = res["before"], res["after"]
     engine = "Two-Stage AI" if res["report"]["ai_used"] else "NEXORA OpenCV"
+    professional_buffer = ""
+    ai_meta = res.get("ai_meta") or {}
+    if res.get("report", {}).get("mode") == config.PROFESSIONAL_MODE and ai_meta.get("output_bytes") is not None:
+        buffer_mb = ai_meta["output_bytes"] / (1024.0 * 1024.0)
+        professional_buffer = (
+            f'<div class="nx-stat"><small>AI output buffer</small><b>{buffer_mb:.1f} MB</b></div>'
+        )
+        estimated_bytes = ai_meta.get("image_buffer_bytes_estimate")
+        if estimated_bytes is not None:
+            estimated_mb = estimated_bytes / (1024.0 * 1024.0)
+            professional_buffer += (
+                f'<div class="nx-stat"><small>Image-buffer estimate*</small><b>{estimated_mb:.1f} MB</b></div>'
+            )
     return (
         '<div class="nx-stats">'
         f'<div class="nx-stat"><small>Original</small><b>{b.width} × {b.height}</b></div>'
         f'<div class="nx-stat"><small>Enhanced</small><b>{a.width} × {a.height}</b></div>'
         f'<div class="nx-stat"><small>Time</small><b>{res["secs"]:.1f}s</b></div>'
-        f'<div class="nx-stat"><small>Engine</small><b>{engine}</b></div></div>'
+        f'<div class="nx-stat"><small>Engine</small><b>{engine}</b></div>'
+        f'{professional_buffer}</div>'
+        + (
+            '<small style="color:#9db4de">*Image-buffer estimate excludes ONNX model memory and runtime activations.</small>'
+            if professional_buffer else ""
+        )
     )
 
 
@@ -920,20 +1062,14 @@ input[type=range] { flex: 1; min-width: 120px; accent-color: #38bdf8; }
 
 def build_viewer(before: Image.Image, after: Image.Image):
     aw, ah = after.size
-    # The comparison viewer is a preview, not the export: cap embedded images to
-    # 1600px to reduce base64 HTML size and the memory held by Streamlit session state.
-    a = after.copy()
-    a.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-    b = before.copy()
-    b.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-    if b.size != a.size:
-        b = b.resize(a.size, Image.Resampling.LANCZOS)
-
+    # Embed the actual full-resolution images. A 1600px preview looks acceptable
+    # when fitted to the page, but becomes visibly soft when the viewer is zoomed.
+    # Keep the original dimensions so browser zoom reveals the real output pixels.
     max_w = int(min(1100, max(420, 740.0 * aw / max(1, ah))))
     html = (
         VIEWER_TEMPLATE
-        .replace("__AFTER__", to_data_uri(a, "JPEG", 90))
-        .replace("__BEFORE__", to_data_uri(b, "JPEG", 88))
+        .replace("__AFTER__", to_data_uri(after, "JPEG", 95))
+        .replace("__BEFORE__", to_data_uri(before, "JPEG", 93))
         .replace("__AW__", str(aw))
         .replace("__AH__", str(ah))
         .replace("__MAXW__", str(max_w))
@@ -961,7 +1097,23 @@ with st.sidebar:
     theme.sidebar_panel()
     auth.account_activity_panel()
 
-    st.header("⚙️ Enhance Settings")
+    st.header("⚙️ Enhancement Tools")
+    if st.button("✨ Professional Enhancement", key="sb_professional_enhancement", type="primary", use_container_width=True):
+        st.session_state.k_mode = config.PROFESSIONAL_MODE
+        st.session_state.k_strength = 82
+        st.session_state.k_size = "2x Upscaling"
+        st.session_state.k_ai = True
+        st.session_state.k_deblur = False
+        st.session_state.k_gfpgan = False
+        st.session_state.k_face = False
+        st.session_state.k_face_light = 0
+        st.session_state.k_hl = 48
+        st.session_state.k_viv = 58
+        st.session_state.k_clar = 82
+        st.session_state.result = None
+        st.session_state.proc_sig = None
+        st.rerun()
+    st.caption("One-click premium AI detail recovery and natural photo finishing.")
     st.selectbox("Enhancement mode", list(config.MODES.keys()), key="k_mode")
     st.caption(config.MODES[st.session_state.k_mode])
 
@@ -973,18 +1125,33 @@ with st.sidebar:
         help="2x Upscaling is fast on CPU. Choose 4K Export for up to 3840px output.",
     )
     fast_selected = st.session_state.k_mode == "Fast Enhancement"
+    professional_selected = st.session_state.k_mode == config.PROFESSIONAL_MODE
+    if professional_selected:
+        st.selectbox(
+            "Professional AI quality",
+            ["Best Quality", "Fast Professional"],
+            key="k_professional_quality",
+            help=(
+                "Best Quality uses RealESRGAN x4plus and takes longer. "
+                "Fast Professional uses the lightweight Real-ESRGAN model."
+            ),
+        )
+        st.caption(
+            "Both profiles retain conservative face-region protection; "
+            "face reconstruction remains disabled."
+        )
     st.toggle(
         "Optional face retouching",
         key="k_face",
-        disabled=fast_selected,
-        help="OFF by default. When enabled, local skin smoothing and sharpening can change facial texture. Keep OFF for strict face preservation.",
+        disabled=fast_selected or professional_selected,
+        help="OFF by default. When enabled, local skin smoothing and sharpening can change facial texture. Professional Enhancement uses its own conservative face protection.",
     )
     st.slider(
         "Optional face lighting adjustment",
         0,
         100,
         key="k_face_light",
-        disabled=(not st.session_state.k_face) or fast_selected,
+        disabled=(not st.session_state.k_face) or fast_selected or professional_selected,
         help="Changes facial-region brightness. Keep at 0 for strict preservation of the original face and skin tone.",
     )
 
@@ -1016,15 +1183,17 @@ with st.sidebar:
         "Enable Real-ESRGAN AI",
         key="k_ai",
         disabled=(not AI_READY) or fast_selected,
-        help="Enabled by default for every non-Fast enhancement mode. Turn off only if you want the OpenCV-only fallback.",
+        help="Enabled by default. Smart Auto and Portrait Enhancement skip AI on clean images; Ultra HD and Professional AI use it when enabled. Turn off for OpenCV-only processing.",
     )
-    st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected)
+    st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected or professional_selected)
+    if professional_selected:
+        st.caption("Professional Enhancement automatically uses the Best quality AI model. Other modes keep your selected AI model.")
 
     st.toggle(
         "AI Deblurring (NAFNet)",
         key="k_deblur",
-        disabled=(not AI_READY) or fast_selected,
-        help="For blurry photos, NEXORA automatically attempts NAFNet deblurring before Real-ESRGAN. Turn this on to request it even for softer images.",
+        disabled=(not AI_READY) or fast_selected or professional_selected,
+        help="For blurry photos, NEXORA automatically attempts NAFNet deblurring before Real-ESRGAN. Professional Enhancement uses its dedicated adaptive workflow without NAFNet.",
     )
     if st.session_state.k_deblur and AI_READY and not fast_selected and not deblur_ready():
         st.warning("NAFNet model (deblurring_nafnet_2025may.onnx, ~92 MB) is missing.")
@@ -1041,14 +1210,14 @@ with st.sidebar:
     st.toggle(
         "Optional Portrait GFPGAN / CodeFormer",
         key="k_gfpgan",
-        disabled=(not AI_READY) or fast_selected,
-        help="OFF by default to preserve your original facial identity. GFPGAN/CodeFormer can reconstruct facial details and may subtly change appearance.",
+        disabled=(not AI_READY) or fast_selected or professional_selected,
+        help="OFF by default to preserve your original facial identity. GFPGAN/CodeFormer can reconstruct facial details and may subtly change appearance. Professional Enhancement never runs Stage 2 face reconstruction.",
     )
     st.selectbox(
         "Face restoration model",
         FACE_MODELS,
         key="k_face_model",
-        disabled=(not st.session_state.k_gfpgan) or fast_selected,
+        disabled=(not st.session_state.k_gfpgan) or fast_selected or professional_selected,
     )
     st.slider(
         "Face Restoration Strength",
@@ -1064,7 +1233,7 @@ with st.sidebar:
             20,
             100,
             key="k_codeformer_fidelity",
-            disabled=(not st.session_state.k_gfpgan) or fast_selected,
+            disabled=(not st.session_state.k_gfpgan) or fast_selected or professional_selected,
             help="Higher fidelity may reduce reconstruction, but cannot guarantee identity preservation. Any face reconstruction can change appearance.",
         )
 
@@ -1100,6 +1269,14 @@ st.markdown(hero_html(), unsafe_allow_html=True)
 overlay_slot = st.empty()
 step_slot = st.empty()
 
+
+def _set_processing_progress(value, text):
+    """Update the loading-screen percentage and the existing Streamlit progress."""
+    pct = max(0.0, min(1.0, float(value)))
+    overlay_slot.markdown(loading_html(pct * 100), unsafe_allow_html=True)
+    step_slot.progress(pct, text=text)
+
+
 tab_enhance, tab_studio, tab_about, tab_history = st.tabs(
     ["✨ Enhance", "🎨 Pro Studio", "ℹ️ About", "🕘 History"]
 )
@@ -1114,7 +1291,8 @@ def _build_proc_signature(source_key, eff_scale):
         [
             source_key, ss.k_mode, int(ss.k_strength), round(eff_scale, 3),
             bool(ss.k_face), int(ss.k_face_light), int(ss.k_hl), int(ss.k_viv),
-            int(ss.k_clar), bool(ss.k_ai), ss.k_ai_model, bool(ss.k_deblur),
+            int(ss.k_clar), bool(ss.k_ai), ss.k_ai_model,
+            ss.get("k_professional_quality", "Best Quality"), bool(ss.k_deblur),
             bool(ss.k_gfpgan), ss.k_face_model, int(ss.k_gfpgan_strength),
             int(ss.k_codeformer_fidelity),
         ],
@@ -1122,45 +1300,63 @@ def _build_proc_signature(source_key, eff_scale):
     )
 
 
-def run_enhancement(original, info, eff_scale, name, source_key):
+def run_enhancement(
+    processing_image, original, info, processing_scale, full_scale, name, source_key
+):
     ss = st.session_state
-    sig = _build_proc_signature(source_key, eff_scale)
-
-    if ss.get("result") is not None and ss.get("proc_sig") == sig:
-        return True, None
-
     overlay_slot.markdown(loading_html(), unsafe_allow_html=True)
-    step_slot.markdown(step_badge_html("Analyzing & preparing your image..."), unsafe_allow_html=True)
+    _set_processing_progress(0.03, text="Starting NEXORA image processing...")
 
     try:
         mode = ss.k_mode
         is_fast = mode == "Fast Enhancement"
         is_ultra = mode == "Ultra HD Enhancement"
         is_pro_ai = mode == "Professional AI Restoration"
+        is_professional = mode == config.PROFESSIONAL_MODE
         is_smart_ai = (mode == config.SMART_MODE) and smart_ai_needed(info)
         is_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
 
-        want_gfp = False if is_fast else bool(ss.k_gfpgan)
+        # Professional Enhancement never runs face reconstruction; its Stage 1
+        # face-region protection is the identity-safety path for this mode.
+        want_gfp = False if (is_fast or is_professional) else bool(ss.k_gfpgan)
         use_gfp = want_gfp and face_model_ready(ss.k_face_model)
 
-        # Balanced Remini-style workflow: every non-Fast mode uses the lightweight
-        # Real-ESRGAN model when enabled. Fast Enhancement remains OpenCV-only.
-        use_ai = False if is_fast else bool(ss.k_ai and ml_available())
+        # Smart Auto and Portrait modes invoke AI only when analysis finds a
+        # genuine restoration need. Ultra HD / Professional AI remain explicit AI modes.
+        use_ai = False if is_fast else bool(
+            ss.k_ai and ml_available() and (
+                mode not in (config.SMART_MODE, "Portrait Enhancement")
+                or is_smart_ai or is_portrait_ai or want_gfp or ss.k_deblur
+            )
+        )
+
+        # AI uses the EXIF-corrected original; non-AI processing keeps the
+        # bounded working copy to protect CPU and memory on modest laptops.
+        eff_scale = full_scale if use_ai else processing_scale
+        sig = _build_proc_signature(source_key, eff_scale)
+        if ss.get("result") is not None and ss.get("proc_sig") == sig:
+            return True, None
+
+        _set_processing_progress(0.08, text="Analyzing and preparing your image...")
 
         # A blurry image should receive deblurring before super-resolution.
         # NAFNet is downloaded only when needed; if unavailable, Real-ESRGAN and
         # the OpenCV fallback still complete the enhancement.
-        want_deblur = False if is_fast else bool(
+        # Professional Enhancement uses its dedicated higher-quality SR model.
+        # Keep optional NAFNet deblurring off in this mode to avoid a separate
+        # model's edge-tile failures; all other modes retain their existing logic.
+        want_deblur = False if (is_fast or is_professional) else bool(
             use_ai and (ss.k_deblur or info.get("blurry") or is_pro_ai)
         )
         deblur_download_note = None
         if want_deblur and not deblur_ready():
             try:
+                overlay_slot.markdown(loading_html(8), unsafe_allow_html=True)
                 step_slot.markdown(step_badge_html("Preparing NAFNet AI deblurring model..."), unsafe_allow_html=True)
                 download_deblur_model(
-                    progress=lambda frac: step_slot.markdown(
-                        step_badge_html("Downloading NAFNet deblurring model...", pct=frac),
-                        unsafe_allow_html=True,
+                    progress=lambda frac: _set_processing_progress(
+                        0.08 + 0.16 * max(0.0, min(1.0, float(frac))),
+                        text=f"Downloading NAFNet model... {int(float(frac) * 100)}%",
                     )
                 )
             except Exception as deblur_exc:
@@ -1173,17 +1369,31 @@ def run_enhancement(original, info, eff_scale, name, source_key):
         ai_meta_box = {}
         upscaler = None
         if use_ai:
-            model = ss.k_ai_model
+            if is_professional:
+                professional_fast = (
+                    ss.get("k_professional_quality", "Best Quality")
+                    == "Fast Professional"
+                )
+                model = (
+                    "Fast (recommended for laptops)"
+                    if professional_fast
+                    else "Best quality (very slow)"
+                )
+                if model not in AI_MODELS:
+                    model = DEFAULT_MODEL
+            else:
+                model = ss.k_ai_model
             gfp_str = float(ss.k_gfpgan_strength) / 100.0
             cf_fid = float(ss.k_codeformer_fidelity) / 100.0
             f_model = ss.k_face_model
-            step_slot.markdown(step_badge_html(f"Stage 1: Loading AI model ({model})..."), unsafe_allow_html=True)
+            _set_processing_progress(0.20, text=f"Loading AI model: {model}...")
 
             def _prog(frac, done, total):
-                stage_txt = f"Stage 1: Real-ESRGAN tile {done}/{total}"
+                stage_txt = f"AI enhancement: tile {done}/{total}"
                 if use_gfp and frac >= 0.99:
                     stage_txt = f"Stage 2: Restoring faces ({f_model})..."
-                step_slot.markdown(step_badge_html(stage_txt, pct=frac), unsafe_allow_html=True)
+                overall = 0.26 + 0.60 * max(0.0, min(1.0, float(frac)))
+                _set_processing_progress(overall, text=stage_txt)
 
             def _run_ai(bgr, sc):
                 out_bgr, meta = ml_upscale_detailed(
@@ -1196,26 +1406,31 @@ def run_enhancement(original, info, eff_scale, name, source_key):
                     fidelity=cf_fid,
                     deblur=use_deblur,
                     progress=_prog,
+                    face_protection_blend=(
+                        0.38 if is_professional and info.get("portrait") else None
+                    ),
+                    professional_optimization=is_professional,
                 )
                 ai_meta_box["meta"] = meta
                 return out_bgr
 
             upscaler = _run_ai
         else:
-            step_slot.markdown(step_badge_html(f"Optimizing image ({mode})..."), unsafe_allow_html=True)
+            _set_processing_progress(0.20, text=f"Applying {mode}...")
 
         t0 = time.time()
+        enhance_input = original if use_ai else processing_image
         enhanced, report = enhance_image(
-            original,
+            enhance_input,
             mode=mode,
             strength=ss.k_strength,
             scale=eff_scale,
-            face_fix=False if is_fast else ss.k_face,
+            face_fix=False if (is_fast or is_professional) else ss.k_face,
             highlights=ss.k_hl,
             vividness=ss.k_viv,
             clarity=ss.k_clar,
-            face_glow=0 if is_fast else (info["recommended"].get("face_glow", 45) if ss.k_face else 0),
-            face_light=0 if is_fast else (ss.k_face_light if ss.k_face else 0),
+            face_glow=0 if (is_fast or is_professional) else (info["recommended"].get("face_glow", 45) if ss.k_face else 0),
+            face_light=0 if (is_fast or is_professional) else (ss.k_face_light if ss.k_face else 0),
             info=info,
             upscaler=upscaler,
         )
@@ -1233,28 +1448,35 @@ def run_enhancement(original, info, eff_scale, name, source_key):
         if (is_ultra or is_pro_ai or ss.k_ai) and not ml_available():
             missing_notes.append("ONNX Runtime is unavailable; used OpenCV engine instead.")
 
-        step_slot.markdown(step_badge_html("Finalizing comparison viewer & downloads..."), unsafe_allow_html=True)
+        _set_processing_progress(0.90, text="Checking enhanced image quality...")
         after_info = analyze_image(enhanced)
-        save_result(name, original, enhanced, mode, eff_scale)
+        quality_evaluation = (
+            compare_image_quality(original, enhanced)
+            if is_professional else None
+        )
         viewer_html, viewer_h = build_viewer(original, enhanced)
-        png_bytes = image_to_bytes(enhanced, "PNG")
-        jpg_bytes = image_to_bytes(enhanced, "JPEG")
-
+        _set_processing_progress(0.97, text="Saving image and updating your history...")
+        save_result(name, original, enhanced, mode, eff_scale)
         ss.result = {
             "before": original,
             "after": enhanced,
             "report": report,
             "ai_meta": ai_meta_box.get("meta"),
             "ai_requested": use_ai,
+            "ai_skipped_reason": (
+                "Image analysis found no blur, low-resolution, or compression issue requiring AI. "
+                "Smart Auto / Portrait used the lighter OpenCV workflow."
+                if (ss.k_ai and ml_available() and mode in (config.SMART_MODE, "Portrait Enhancement")
+                    and not (is_smart_ai or is_portrait_ai or want_gfp or ss.k_deblur)) else None
+            ),
             "missing_notes": missing_notes,
             "secs": time.time() - t0,
             "name": name,
             "info": info,
             "after_info": after_info,
+            "quality_evaluation": quality_evaluation,
             "viewer_html": viewer_html,
             "viewer_h": viewer_h,
-            "png": png_bytes,
-            "jpg": jpg_bytes,
         }
         ss.proc_sig = sig
         gc.collect()
@@ -1267,53 +1489,133 @@ def run_enhancement(original, info, eff_scale, name, source_key):
 
 
 with tab_enhance:
+    st.markdown(
+        '<div class="nx-workflow">'
+        '<div class="nx-workflow-step"><span class="n">1</span><div><b>Upload & analyze</b><small>Choose a supported photo and review its quality report.</small></div></div>'
+        '<div class="nx-workflow-step"><span class="n">2</span><div><b>Enhance & compare</b><small>Select a mode, process the image, and inspect the full-resolution result.</small></div></div>'
+        '<div class="nx-workflow-step"><span class="n">3</span><div><b>Download & revisit</b><small>Export your image or find it in your private 48-hour history.</small></div></div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
     uploaded = st.file_uploader(
         "Upload a photo (PNG, JPG, JPEG, WEBP)",
-        type=None,
+        type=config.ALLOWED_TYPES,
         key="enh_upload",
     )
 
     if uploaded is None:
+        st.session_state.upload_original = None
+        st.session_state.upload_original_key = None
+        st.session_state.upload_preview = None
+        st.session_state.upload_processing = None
+        st.session_state.upload_derivatives_key = None
         st.session_state.result = None
         st.session_state.source_key = None
         st.session_state.analysis = None
         st.session_state.proc_sig = None
         st.markdown(empty_state_html(), unsafe_allow_html=True)
     elif uploaded.size > config.MAX_UPLOAD_MB * 1024 * 1024:
+        # Do not retain a previous full-resolution result while an invalid
+        # oversized upload is selected.
+        st.session_state.upload_original = None
+        st.session_state.upload_original_key = None
+        st.session_state.upload_preview = None
+        st.session_state.upload_processing = None
+        st.session_state.upload_derivatives_key = None
+        st.session_state.result = None
+        st.session_state.source_key = None
+        st.session_state.analysis = None
+        st.session_state.proc_sig = None
+        gc.collect()
         st.error(f"File exceeds {config.MAX_UPLOAD_MB} MB limit.")
     else:
-        key = f"{uploaded.name}-{uploaded.size}"
+        # Hash the uploaded bytes so two different photos with the same name
+        # and file size cannot accidentally reuse one another's cached original.
+        upload_digest = hashlib.sha256(uploaded.getbuffer()).hexdigest()
+        key = f"{uploaded.name}-{uploaded.size}-{upload_digest}"
         if st.session_state.source_key != key:
             st.session_state.source_key = key
+            st.session_state.upload_original = None
+            st.session_state.upload_original_key = None
+            st.session_state.upload_preview = None
+            st.session_state.upload_processing = None
+            st.session_state.upload_derivatives_key = None
             st.session_state.result = None
             st.session_state.analysis = None
             st.session_state.proc_sig = None
 
         try:
-            original = load_image(uploaded)
+            # Keep one decoded original per uploaded file in this user session.
+            # The enhancement result can safely reference the same PIL object,
+            # avoiding a second full-resolution decode after Streamlit reruns.
+            if (
+                st.session_state.get("upload_original_key") != key
+                or st.session_state.get("upload_original") is None
+            ):
+                original = load_image(uploaded)
+                st.session_state.upload_original = original
+                st.session_state.upload_original_key = key
+            else:
+                original = st.session_state.upload_original
+
+            if (
+                st.session_state.get("upload_derivatives_key") != key
+                or st.session_state.get("upload_preview") is None
+                or st.session_state.get("upload_processing") is None
+            ):
+                st.session_state.upload_preview = create_preview_image(original)
+                st.session_state.upload_processing = create_processing_image(original)
+                st.session_state.upload_derivatives_key = key
+
+            preview_image = st.session_state.upload_preview
+            processing_image = st.session_state.upload_processing
         except Exception as exc:
             st.error(f"Could not read this image: {exc}")
             original = None
+            preview_image = None
+            processing_image = None
+            st.session_state.upload_preview = None
+            st.session_state.upload_processing = None
+            st.session_state.upload_derivatives_key = None
 
         if original is not None:
             w, h = original.size
+            process_w, process_h = processing_image.size
             if st.session_state.analysis is None:
                 with st.spinner("Running AI Smart Image Analysis..."):
-                    st.session_state.analysis = analyze_image(original)
+                    st.session_state.analysis = analyze_image(processing_image)
             info = st.session_state.analysis
 
-            eff_scale = target_scale(st.session_state.k_size, w, h)
-            out_w, out_h = int(round(w * eff_scale)), int(round(h * eff_scale))
+            # Keep analysis/classic processing bounded, but calculate a separate
+            # output scale for the original-resolution adaptive AI path.
+            processing_scale = target_scale(st.session_state.k_size, process_w, process_h)
+            full_scale = target_scale(st.session_state.k_size, w, h)
+            mode = st.session_state.k_mode
+            is_fast = mode == "Fast Enhancement"
+            will_smart_ai = (mode == config.SMART_MODE) and smart_ai_needed(info)
+            will_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
+            will_want_gfp = False if is_fast else bool(st.session_state.k_gfpgan)
+            will_use_ai = False if is_fast else bool(
+                st.session_state.k_ai and ml_available() and (
+                    mode not in (config.SMART_MODE, "Portrait Enhancement")
+                    or will_smart_ai or will_portrait_ai
+                    or will_want_gfp or st.session_state.k_deblur
+                )
+            )
+            display_scale = full_scale if will_use_ai else processing_scale
+            display_w, display_h = (w, h) if will_use_ai else (process_w, process_h)
+            out_w = int(round(display_w * display_scale))
+            out_h = int(round(display_h * display_scale))
 
             if st.session_state.result is None:
                 c1, c2 = st.columns([1, 1.1], gap="large")
                 with c1:
-                    st.image(original, caption=f"Original Photo • {w} × {h}px", use_container_width=True)
+                    st.image(preview_image, caption=f"Original Photo • {w} × {h}px", use_container_width=True)
                 with c2:
                     st.markdown(analysis_card_html(info), unsafe_allow_html=True)
                     st.caption(f"Target output: **{out_w} × {out_h}px** • Mode: **{st.session_state.k_mode}**")
                     if info.get("portrait") and info.get("blurry") and not st.session_state.k_gfpgan:
-                        st.info("💡 Blurry face detected. Strict face preservation is active by default. Optional GFPGAN / CodeFormer reconstruction is available in the sidebar, but may change facial appearance.")
+                        st.info("💡 Blurry face detected. Face reconstruction is OFF by default. AI upscaling can still synthesize small facial details; GFPGAN / CodeFormer may change facial appearance.")
                     b1, b2 = st.columns(2)
                     with b1:
                         st.button("🎯 Use recommended settings", on_click=apply_recommended, use_container_width=True)
@@ -1321,17 +1623,25 @@ with tab_enhance:
                         go = st.button("✨ Enhance Image", type="primary", use_container_width=True)
 
                 if go:
-                    ok, err = run_enhancement(original, info, eff_scale, uploaded.name, key)
+                    ok, err = run_enhancement(
+                        processing_image, original, info,
+                        processing_scale, full_scale, uploaded.name, key
+                    )
                     if ok:
                         st.rerun()
                     else:
-                        st.error(f"Enhancement failed: {err}")
+                        st.error(_processing_error_message(err))
+                        with st.expander("Technical details (for troubleshooting)"):
+                            st.code(str(err)[:3000])
 
             res = st.session_state.result
             if res is not None:
                 st.success("Your image has been successfully enhanced by NEXORA!")
                 rep = res["report"]
                 ai_meta = res.get("ai_meta")
+
+                if res.get("ai_skipped_reason"):
+                    st.info(res["ai_skipped_reason"])
 
                 if res.get("ai_requested"):
                     if rep["ai_used"] and ai_meta:
@@ -1350,6 +1660,21 @@ with tab_enhance:
                             s2 = "Stage 2: Off / Not Applied"
 
                         st.info(f"**AI Processing: Completed** ({res['secs']:.1f}s) — {s1} • {s2}")
+                        if ai_meta.get("professional_optimization"):
+                            diag_memory = ai_meta.get("professional_available_memory_mb")
+                            diag_memory_text = (
+                                f"{diag_memory} MB available"
+                                if diag_memory is not None else "not reported"
+                            )
+                            st.caption(
+                                "Professional diagnostics — "
+                                f"tile: {ai_meta.get('selected_tile_size', 'n/a')} px • "
+                                f"tiles: {ai_meta.get('tile_count', 'n/a')} • "
+                                f"model load: {ai_meta.get('model_load_seconds', 'n/a')} s • "
+                                f"tile inference: {ai_meta.get('tile_inference_seconds', 'n/a')} s • "
+                                f"memory before AI: {diag_memory_text} • "
+                                f"ONNX threads: {ai_meta.get('ort_intra_op_threads', 'n/a')}"
+                            )
                         if ai_meta.get("gfpgan_note"):
                             st.warning(ai_meta["gfpgan_note"])
                     else:
@@ -1366,7 +1691,7 @@ with tab_enhance:
                 with d1:
                     st.download_button(
                         "⬇️ Download Full-Res PNG",
-                        data=res["png"],
+                        data=image_download_factory(res["after"], "PNG"),
                         file_name=f"{stem}_nexora.png",
                         mime="image/png",
                         type="primary",
@@ -1375,7 +1700,7 @@ with tab_enhance:
                 with d2:
                     st.download_button(
                         "⬇️ Download JPEG (High Quality)",
-                        data=res["jpg"],
+                        data=image_download_factory(res["after"], "JPEG"),
                         file_name=f"{stem}_nexora.jpg",
                         mime="image/jpeg",
                         use_container_width=True,
@@ -1429,7 +1754,7 @@ with tab_about:
                 <li>Visual Studio Code is used for development.</li>
                 <li>GitHub is used for source-code management.</li>
                 <li>Streamlit Community Cloud is used for hosting.</li>
-                <li>The web application has also been converted into an Android application.</li>
+                <li>The responsive web interface supports desktop and mobile browsers.</li>
               </ul>
             </div>
             """,
@@ -1468,6 +1793,11 @@ with tab_about:
         """,
         unsafe_allow_html=True,
     )
+    st.info(
+        "Storage note: local SQLite accounts and history are suitable for local/demo use. "
+        "Streamlit Community Cloud local files are not permanent; production accounts and "
+        "history require managed database and image storage."
+    )
     st.caption("BSCS Final Year Project • NUML University, Peshawar Campus")
 
 
@@ -1480,6 +1810,14 @@ with tab_history:
         f"Showing history for **{auth.current_display_name()}**. "
         f"Files are automatically deleted after {config.RETENTION_HOURS} hours."
     )
+
+    if st.button("🩺 Check local database health", key="history_db_health"):
+        health = database.health_check()
+        if health.get("ok"):
+            st.success("SQLite integrity check passed and required tables are available.")
+        else:
+            st.error("Database health check needs attention.")
+            st.json({k: v for k, v in health.items() if k != "database_path"})
 
     records = database.get_history(limit=15, owner=auth.current_owner())
     if not records:
@@ -1495,7 +1833,10 @@ with tab_history:
                 if enhanced_path.exists():
                     show_orig = st.toggle("Show original", value=False, key=f"horig_{rec['id']}")
                     target_path = orig_path if (show_orig and orig_path.exists()) else enhanced_path
-                    st.image(history_thumb(str(target_path), target_path.stat().st_mtime), use_container_width=True)
+                    try:
+                        st.image(history_thumb(str(target_path), target_path.stat().st_mtime), use_container_width=True)
+                    except Exception:
+                        st.warning("This history image cannot be previewed. You can delete this record and upload the original again.")
                     st.write(f"**{rec['original_name']}**")
 
                     dims = (
@@ -1518,7 +1859,7 @@ with tab_history:
                     with b1:
                         st.download_button(
                             "⬇️ Download",
-                            data=enhanced_path.read_bytes(),
+                            data=file_download_factory(enhanced_path),
                             file_name=f"{Path(rec['original_name']).stem}_nexora{enhanced_path.suffix}",
                             mime=mime,
                             key=f"dl_{rec['id']}",

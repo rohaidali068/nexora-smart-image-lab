@@ -25,7 +25,9 @@ DB_PATH = BASE_DIR / "nexora.db"
 # ----------------------------------------------------------------------
 ALLOWED_TYPES = ["jpg", "jpeg", "png", "webp"]
 MAX_UPLOAD_MB = 20
-MAX_INPUT_SIDE = 1280       # uploaded photos are capped to this for safe memory usage
+MAX_INPUT_SIDE = 1280       # bounded working-image limit for analysis and non-AI processing
+PREVIEW_MAX_SIDE = 720      # lightweight image used for the main UI preview
+PROCESSING_MAX_SIDE = MAX_INPUT_SIDE  # AI restoration separately uses the original with adaptive tiles
 MAX_OUTPUT_SIDE = 3840      # allows true 4K export while bounding RAM safely
 UHD_SIDE = 3840             # "4K Export" = 3840 pixels on the longest side
 
@@ -50,6 +52,7 @@ STUDIO_AI_SCALES = [
 # Enhancement modes (preserved + new Remini/Wink-inspired modes)
 # ----------------------------------------------------------------------
 SMART_MODE = "Smart Auto (recommended)"
+PROFESSIONAL_MODE = "Professional Enhancement"
 
 MODES = {
     SMART_MODE: "Analyzes blur, noise, compression, lighting & faces to pick optimal fixes automatically.",
@@ -57,7 +60,8 @@ MODES = {
     "HD Enhancement": "Balanced multi-stage restoration, edge clarity, and clean 2x/HD detail.",
     "Ultra HD Enhancement": "Deep texture recovery with Real-ESRGAN AI super-resolution and micro-detail.",
     "Professional AI Restoration": "Full AI pipeline: NAFNet deblurring (when available) + Real-ESRGAN + polish.",
-    "Portrait Enhancement": "Crisp eyes, hair & natural skin texture while strictly preserving real identity.",
+    "Professional Enhancement": "Dedicated Remini-inspired AI enhancement with natural detail, clarity, colour and high-resolution output.",
+    "Portrait Enhancement": "Improves portrait clarity with optional face retouching OFF by default; AI upscaling may still alter fine details.",
     "Old Photo Restoration": "Reduces scratches, noise, fading, and color casts in aged photographs.",
 }
 

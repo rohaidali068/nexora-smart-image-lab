@@ -123,7 +123,11 @@ _FFHQ_512 = np.array(
 )
 
 SCALE = 4
-AI_BLEND = 0.96
+# Default and bounded adaptive blend weights. These are heuristics, not an
+# identity-preservation guarantee; real-photo evaluation is still required.
+AI_BLEND = 0.90
+AI_BLEND_MIN = 0.86
+AI_BLEND_MAX = 0.92
 FACE_BLEND = 0.72
 INSTALL_HINT = "ONNX Runtime is not installed. Run: python -m pip install onnxruntime"
 
@@ -566,11 +570,22 @@ def ai_deblur(bgr, strength=0.88, progress=None, cancel_check=None):
                     y1, x1 = min(sh, y + tile + pad), min(sw, x + tile + pad)
                     piece = src[y0:y1, x0:x1]
                     ph, pw = piece.shape[:2]
-                    pad_h = (32 - (ph % 32)) % 32
-                    pad_w = (32 - (pw % 32)) % 32
+                    # NAFNet's encoder downsamples repeatedly. Very small edge
+                    # tiles padded only to 32px can collapse to zero spatial
+                    # dimensions in deeper encoder stages on some ONNX exports.
+                    # Keep both dimensions >=128 and divisible by 32.
+                    min_model_side = 128
+                    target_h = max(min_model_side, ((ph + 31) // 32) * 32)
+                    target_w = max(min_model_side, ((pw + 31) // 32) * 32)
+                    pad_h = target_h - ph
+                    pad_w = target_w - pw
                     if pad_h or pad_w:
+                        border_mode = (
+                            cv2.BORDER_REFLECT_101 if ph > 1 and pw > 1
+                            else cv2.BORDER_REPLICATE
+                        )
                         piece_p = cv2.copyMakeBorder(
-                            piece, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101
+                            piece, 0, pad_h, 0, pad_w, border_mode
                         )
                     else:
                         piece_p = piece
@@ -655,8 +670,83 @@ def _run_tile(session, tile_bgr):
     return cv2.cvtColor(out, cv2.COLOR_RGB2BGR)
 
 
-def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
-    """Upscale an image in bounded tiles while retaining overlap for seam control."""
+def _available_memory_mb():
+    """Return currently available physical memory when psutil is installed."""
+    try:
+        import psutil
+        return max(0, int(psutil.virtual_memory().available // (1024 * 1024)))
+    except Exception:
+        return None
+
+
+def _adaptive_tile_size(
+    img, preferred_tile, professional=False, available_memory_mb=None
+):
+    """Choose tile sizes by image dimensions, with a memory-aware pro profile."""
+    h, w = img.shape[:2]
+    megapixels = (h * w) / 1_000_000.0
+    preferred = max(64, int(preferred_tile))
+
+    if professional:
+        available = (
+            _available_memory_mb()
+            if available_memory_mb is None else max(0, int(available_memory_mb))
+        )
+        # Unknown memory stays conservative. More available RAM permits larger
+        # tiles, reducing ONNX calls without creating a whole-image tensor.
+        if available is None:
+            limit = 96
+        elif available < 1500:
+            limit = 64
+        elif available < 2800:
+            limit = 96
+        else:
+            limit = 128
+        if megapixels >= 24:
+            limit = min(limit, 64)
+        return min(preferred, limit)
+
+    if megapixels >= 24:
+        return min(preferred, 64)
+    if megapixels >= 12:
+        return min(preferred, 96)
+    if megapixels >= 6:
+        return min(preferred, 128)
+    return preferred
+
+
+
+def _resolve_output_size(width, height, scale, max_side=None):
+    """Resolve a bounded, aspect-ratio-preserving output size for AI export."""
+    if isinstance(width, bool) or isinstance(height, bool) or int(width) != width or int(height) != height:
+        raise ValueError("Source dimensions must be positive integers.")
+    width, height = int(width), int(height)
+    if width < 1 or height < 1:
+        raise ValueError("Source dimensions must be positive integers.")
+    scale = float(scale)
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("Upscale factor must be a finite positive number.")
+    limit = int(max_side if max_side is not None else config.MAX_OUTPUT_SIDE)
+    if limit < 1:
+        raise ValueError("Maximum output side must be a positive integer.")
+    effective_scale = min(scale, limit / float(max(width, height)))
+    output = (
+        max(1, int(round(width * effective_scale))),
+        max(1, int(round(height * effective_scale))),
+    )
+    return output, effective_scale, effective_scale < scale - 1e-9
+
+
+def _run_tiled(
+    session, img, tile, pad, progress=None, cancel_check=None, output_size=None,
+    professional_optimization=False, diagnostics=None, available_memory_mb=None,
+):
+    """Run overlapping AI tiles directly into the requested output canvas.
+
+    output_size is (width, height). Omitting it retains the original 4x result.
+    The model predicts 4x per tile, but smaller outputs no longer require a
+    full 4x intermediate image.
+    """
     if (
         not isinstance(img, np.ndarray)
         or img.ndim != 3
@@ -667,23 +757,41 @@ def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
         raise ValueError("Real-ESRGAN input must be a non-empty uint8 BGR image.")
 
     tile = int(tile)
-    pad = int(pad)
     if tile < 1:
         raise ValueError("Real-ESRGAN tile size must be at least 1 pixel.")
+    tile = _adaptive_tile_size(
+        img,
+        tile,
+        professional=professional_optimization,
+        available_memory_mb=available_memory_mb,
+    )
+    pad = int(pad)
     if pad < 0:
         raise ValueError("Real-ESRGAN tile padding cannot be negative.")
 
     h, w = img.shape[:2]
-    f = SCALE
-    out = np.empty((h * f, w * f, 3), dtype=np.uint8)
+    if output_size is None:
+        out_w, out_h = w * SCALE, h * SCALE
+    else:
+        if (
+            not isinstance(output_size, (tuple, list))
+            or len(output_size) != 2
+            or any(isinstance(v, bool) or int(v) != v or int(v) < 1 for v in output_size)
+        ):
+            raise ValueError("output_size must contain positive integer (width, height).")
+        out_w, out_h = int(output_size[0]), int(output_size[1])
 
-    ys = range(0, h, tile)
-    xs = range(0, w, tile)
+    out = np.empty((out_h, out_w, 3), dtype=np.uint8)
     total_tiles = max(1, ((h + tile - 1) // tile) * ((w + tile - 1) // tile))
     done_tiles = 0
+    inference_started = time.perf_counter()
+    if diagnostics is not None:
+        diagnostics["selected_tile_size"] = tile
+        diagnostics["tile_count"] = total_tiles
+        diagnostics["available_memory_mb"] = available_memory_mb
 
-    for y in ys:
-        for x in xs:
+    for y in range(0, h, tile):
+        for x in range(0, w, tile):
             if cancel_check is not None and cancel_check():
                 raise InterruptedError("AI enhancement cancelled by user.")
 
@@ -691,19 +799,38 @@ def _run_tiled(session, img, tile, pad, progress=None, cancel_check=None):
             y1, x1 = min(h, y + tile + pad), min(w, x + tile + pad)
             piece = np.ascontiguousarray(img[y0:y1, x0:x1])
             up = None
+            core = None
             try:
                 up = _run_tile(session, piece)
-                cy, cx = (y - y0) * f, (x - x0) * f
-                th, tw = min(tile, h - y) * f, min(tile, w - x) * f
-                out[y * f:y * f + th, x * f:x * f + tw] = up[cy:cy + th, cx:cx + tw]
+                cy, cx = (y - y0) * SCALE, (x - x0) * SCALE
+                core_h, core_w = min(tile, h - y), min(tile, w - x)
+                core = up[cy:cy + core_h * SCALE, cx:cx + core_w * SCALE]
+
+                dx0 = int(round(x * out_w / w))
+                dx1 = int(round((x + core_w) * out_w / w))
+                dy0 = int(round(y * out_h / h))
+                dy1 = int(round((y + core_h) * out_h / h))
+                if core.shape[1] != dx1 - dx0 or core.shape[0] != dy1 - dy0:
+                    interpolation = (
+                        cv2.INTER_AREA
+                        if (dx1 - dx0) < core.shape[1] or (dy1 - dy0) < core.shape[0]
+                        else cv2.INTER_LANCZOS4
+                    )
+                    core = cv2.resize(core, (dx1 - dx0, dy1 - dy0), interpolation=interpolation)
+                out[dy0:dy1, dx0:dx1] = core
             finally:
-                del piece
+                # Drop tile views before the next inference so the previous
+                # model output buffer cannot linger through the next tile.
+                del piece, core
                 if up is not None:
                     del up
 
             done_tiles += 1
             if progress is not None:
                 progress(done_tiles / total_tiles, done_tiles, total_tiles)
+
+    if diagnostics is not None:
+        diagnostics["tile_inference_seconds"] = time.perf_counter() - inference_started
 
     return out
 
@@ -896,6 +1023,179 @@ def _restore_faces_stage2(bgr, face_model="GFPGAN v1.4", blend_strength=FACE_BLE
 # ----------------------------------------------------------------------
 # Unified Two-Stage Public AI Restoration Pipeline
 # ----------------------------------------------------------------------
+def _adaptive_ai_blend_strength(source):
+    """
+    Select a conservative AI weight from source-image edge detail.
+
+    Sharper sources retain more of the original; softer sources rely slightly
+    more on AI reconstruction. This inexpensive heuristic is bounded and does
+    not detect faces or guarantee identity preservation.
+    """
+    if (
+        not isinstance(source, np.ndarray)
+        or source.ndim != 3
+        or source.shape[2] != 3
+        or source.size == 0
+        or source.dtype != np.uint8
+    ):
+        raise ValueError("Source must be a non-empty uint8 BGR image.")
+
+    h, w = source.shape[:2]
+    if min(h, w) < 3:
+        return AI_BLEND_MAX
+
+    gray = cv2.cvtColor(source, cv2.COLOR_BGR2GRAY)
+    step = max(1, int(np.ceil(max(h, w) / 512.0)))
+    sample = gray[::step, ::step]
+    detail_variance = float(cv2.Laplacian(sample, cv2.CV_32F).var())
+    detail_score = float(
+        np.clip(np.log1p(max(0.0, detail_variance)) / np.log1p(400.0), 0.0, 1.0)
+    )
+    # Range: 0.86 for high-detail sources through 0.92 for very soft sources.
+    return float(
+        np.clip(
+            AI_BLEND + (0.5 - detail_score) * 0.08,
+            AI_BLEND_MIN,
+            AI_BLEND_MAX,
+        )
+    )
+
+
+FACE_PROTECTION_BLEND = 0.55
+
+
+def _build_face_protection_mask(source, output_size=None, detections=None):
+    """Build a feathered mask around detected faces for conservative Stage 1 blending.
+
+    The mask is derived from the original input, then scaled to the final output
+    dimensions. It does not run face reconstruction or alter facial geometry.
+    """
+    if (
+        not isinstance(source, np.ndarray)
+        or source.ndim != 3
+        or source.shape[2] != 3
+        or source.size == 0
+        or source.dtype != np.uint8
+    ):
+        raise ValueError("Face-mask source must be a non-empty uint8 BGR image.")
+
+    src_h, src_w = source.shape[:2]
+    if output_size is None:
+        out_w, out_h = src_w, src_h
+    else:
+        if (
+            not isinstance(output_size, (tuple, list))
+            or len(output_size) != 2
+            or int(output_size[0]) < 1
+            or int(output_size[1]) < 1
+        ):
+            raise ValueError("Face-mask output_size must be (width, height) with positive dimensions.")
+        out_w, out_h = int(output_size[0]), int(output_size[1])
+
+    if detections is None:
+        detections = _detect_faces_with_landmarks(source)
+    if not detections:
+        return None, 0
+
+    sx, sy = out_w / float(src_w), out_h / float(src_h)
+    mask = np.zeros((out_h, out_w), dtype=np.uint8)
+    count = 0
+
+    for detection in detections:
+        try:
+            (x, y, width, height), _landmarks = detection
+            x, y, width, height = int(x), int(y), int(width), int(height)
+        except (TypeError, ValueError):
+            continue
+        if width < 2 or height < 2:
+            continue
+
+        # Clip detector boxes to the real source bounds before scaling. This
+        # prevents off-image detections from creating misleading protected
+        # regions and keeps the mask geometry stable at image edges.
+        x0 = max(0, min(src_w, x))
+        y0 = max(0, min(src_h, y))
+        x1 = max(0, min(src_w, x + width))
+        y1 = max(0, min(src_h, y + height))
+        clipped_w, clipped_h = x1 - x0, y1 - y0
+        if clipped_w < 2 or clipped_h < 2:
+            continue
+
+        center = (
+            int(round((x0 + clipped_w * 0.5) * sx)),
+            int(round((y0 + clipped_h * 0.5) * sy)),
+        )
+        # Expand beyond the clipped face box to protect the jawline and nearby
+        # identity cues, while keeping the mask away from most surrounding detail.
+        axes = (
+            max(1, int(round(clipped_w * sx * 0.72))),
+            max(1, int(round(clipped_h * sy * 0.78))),
+        )
+        cv2.ellipse(mask, center, axes, 0, 0, 360, 255, -1, lineType=cv2.LINE_AA)
+        count += 1
+
+    if count == 0 or not np.any(mask):
+        return None, 0
+
+    # Feather boundaries so the protected region blends naturally into hair,
+    # neck, clothing, and background instead of creating a visible oval edge.
+    blur_side = min(31, min(out_h, out_w))
+    if blur_side % 2 == 0:
+        blur_side -= 1
+    if blur_side >= 3:
+        mask = cv2.GaussianBlur(mask, (blur_side, blur_side), 0)
+    return mask, count
+
+
+def _blend_ai_with_source(
+    ai, base, blend=AI_BLEND, face_mask=None, face_blend=FACE_PROTECTION_BLEND
+):
+    """Blend AI output with source; use a lower AI weight inside protected face regions."""
+    if (
+        not isinstance(ai, np.ndarray) or not isinstance(base, np.ndarray)
+        or ai.ndim != 3 or base.ndim != 3
+        or ai.shape != base.shape or ai.shape[2] != 3
+        or ai.dtype != np.uint8 or base.dtype != np.uint8
+    ):
+        raise ValueError("AI output and source must be matching uint8 BGR images.")
+    amount = float(blend)
+    if not np.isfinite(amount):
+        raise ValueError("AI blend strength must be a finite number.")
+    amount = float(np.clip(amount, 0.0, 1.0))
+
+    if face_mask is None:
+        return cv2.addWeighted(ai, amount, base, 1.0 - amount, 0)
+    if (
+        not isinstance(face_mask, np.ndarray)
+        or face_mask.ndim != 2
+        or face_mask.shape != ai.shape[:2]
+        or face_mask.dtype != np.uint8
+    ):
+        raise ValueError("Face protection mask must be a matching uint8 single-channel image.")
+
+    protected_amount = float(face_blend)
+    if not np.isfinite(protected_amount):
+        raise ValueError("Face blend strength must be a finite number.")
+    protected_amount = float(np.clip(protected_amount, 0.0, amount))
+
+    out = cv2.addWeighted(ai, amount, base, 1.0 - amount, 0)
+    points = cv2.findNonZero(face_mask)
+    if points is None:
+        return out
+
+    x, y, width, height = cv2.boundingRect(points)
+    mask_roi = face_mask[y:y + height, x:x + width].astype(np.float32) / 255.0
+    ai_weight = amount + (protected_amount - amount) * mask_roi
+    base_weight = 1.0 - ai_weight
+    blended_roi = cv2.blendLinear(
+        ai[y:y + height, x:x + width],
+        base[y:y + height, x:x + width],
+        ai_weight,
+        base_weight,
+    )
+    out[y:y + height, x:x + width] = blended_roi
+    return out
+
 def ml_upscale_detailed(
     bgr,
     scale=4.0,
@@ -907,6 +1207,8 @@ def ml_upscale_detailed(
     deblur=False,
     progress=None,
     cancel_check=None,
+    face_protection_blend=None,
+    professional_optimization=False,
 ):
     """
     Stage 1: Optional NAFNet Deblur -> Real-ESRGAN Super-Resolution
@@ -917,15 +1219,16 @@ def ml_upscale_detailed(
         raise ValueError("Expected a valid BGR image.")
 
     t0 = time.time()
-    scale = max(1.0, float(scale))
+    scale = float(scale)
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("Upscale factor must be a finite positive number.")
     info = _info(model_name)
     h, w = bgr.shape[:2]
 
-    max_allowed_scale = config.MAX_OUTPUT_SIDE / float(max(h, w))
-    eff_scale = min(scale, max(1.0, max_allowed_scale))
-    target = (
-        max(1, int(round(w * eff_scale))),
-        max(1, int(round(h * eff_scale))),
+    # Resolve 1x/2x/4x output once, preserving aspect ratio and enforcing
+    # the configured longest-side cap before allocating the output canvas.
+    target, eff_scale, output_capped = _resolve_output_size(
+        w, h, scale, max_side=config.MAX_OUTPUT_SIDE
     )
 
     work = bgr
@@ -950,29 +1253,75 @@ def ml_upscale_detailed(
                 "proceeding with Real-ESRGAN super-resolution."
             )
 
+    available_memory_mb = (
+        _available_memory_mb() if professional_optimization else None
+    )
+    model_load_started = time.perf_counter()
     session = _get_session(model_name)
+    model_load_seconds = time.perf_counter() - model_load_started
+    tile_diagnostics = {} if professional_optimization else None
 
+    # Tiled inference can now consume the original-resolution source directly.
+    # Adaptive tile sizing, rather than whole-image downscaling, controls the
+    # model's per-inference memory footprint.
     src = work
-    if max(h, w) > info["max_side"]:
-        r = info["max_side"] / float(max(h, w))
-        src = cv2.resize(work, (max(1, int(w * r)), max(1, int(h * r))), interpolation=cv2.INTER_AREA)
-
-    restored = _run_tiled(
+    ai = _run_tiled(
         session,
         src,
         info["tile"],
         info["pad"],
         progress=progress,
         cancel_check=cancel_check,
+        output_size=target,
+        professional_optimization=professional_optimization,
+        diagnostics=tile_diagnostics,
+        available_memory_mb=available_memory_mb,
     )
 
-    del session
+    del session, src
     gc.collect()
 
-    interp = cv2.INTER_AREA if restored.shape[1] >= target[0] else cv2.INTER_LANCZOS4
-    ai = cv2.resize(restored, target, interpolation=interp)
-    base = work if target == (w, h) else cv2.resize(work, target, interpolation=cv2.INTER_LANCZOS4)
-    out = np.ascontiguousarray(cv2.addWeighted(ai, AI_BLEND, base, 1.0 - AI_BLEND, 0))
+    if target == (w, h):
+        base = work
+    else:
+        interpolation = (
+            cv2.INTER_AREA
+            if target[0] < w or target[1] < h
+            else cv2.INTER_LANCZOS4
+        )
+        base = cv2.resize(work, target, interpolation=interpolation)
+    blend_strength = _adaptive_ai_blend_strength(work)
+
+    # Protect facial identity cues during ordinary Stage 1 enhancement. Detection
+    # runs on the original input, never on AI-generated pixels; when no face is
+    # confidently detected, the existing global blend remains unchanged.
+    face_protection_mask = None
+    stage1_faces_detected = 0
+    try:
+        face_protection_mask, stage1_faces_detected = _build_face_protection_mask(
+            bgr, output_size=target
+        )
+    except Exception:
+        # Face detection is an optional safety enhancement, not a reason to fail
+        # an otherwise valid image-restoration run.
+        face_protection_mask = None
+        stage1_faces_detected = 0
+
+    effective_face_blend = (
+        FACE_PROTECTION_BLEND
+        if face_protection_blend is None
+        else float(np.clip(face_protection_blend, 0.0, blend_strength))
+    )
+    out = np.ascontiguousarray(
+        _blend_ai_with_source(
+            ai,
+            base,
+            blend=blend_strength,
+            face_mask=face_protection_mask,
+            face_blend=effective_face_blend,
+        )
+    )
+    del face_protection_mask
 
     # Measure pixel changes with OpenCV to avoid two full-size float32 copies.
     stage1_diff = float(np.mean(cv2.absdiff(out, base)))
@@ -984,39 +1333,90 @@ def ml_upscale_detailed(
     if face_restore:
         if face_model_ready(face_model):
             pre_face = out
-            out, faces_detected, faces_restored = _restore_faces_stage2(
-                out,
-                face_model=face_model,
-                blend_strength=face_strength,
-                fidelity=fidelity,
-            )
-            if faces_restored > 0:
-                face_diff = float(np.mean(cv2.absdiff(out, pre_face)))
-            elif faces_detected == 0:
-                face_note = "No clear face detected for Stage 2 face restoration; Stage 1 Real-ESRGAN applied."
+            try:
+                out, faces_detected, faces_restored = _restore_faces_stage2(
+                    out,
+                    face_model=face_model,
+                    blend_strength=face_strength,
+                    fidelity=fidelity,
+                )
+                if faces_restored > 0:
+                    face_diff = float(np.mean(cv2.absdiff(out, pre_face)))
+                elif faces_detected == 0:
+                    face_note = "No clear face detected for Stage 2 face restoration; Stage 1 Real-ESRGAN applied."
+            except Exception as exc:
+                # Face restoration is optional. Keep the completed Stage 1
+                # result if the separate face model or its inference fails.
+                out = pre_face
+                faces_detected = 0
+                faces_restored = 0
+                face_note = (
+                    "Optional Stage 2 face restoration failed; Stage 1 output was retained. "
+                    f"Details: {exc}"
+                )
         else:
             fname = CODEFORMER_MODEL["file"] if "CodeFormer" in (face_model or "") else GFPGAN_MODEL["file"]
             face_note = f"Face restoration model ({fname}) is not installed in models/; Stage 1 completed without Stage 2."
 
     total_diff = float(np.mean(cv2.absdiff(out, base)))
 
-    del restored, ai, base, work
+    # Conservative estimate of simultaneously retained image buffers around
+    # the blend/finalization stage. This excludes ONNX session weights and
+    # model-internal activations, so it is not a total process-RAM measurement.
+    image_buffer_bytes_estimate = int(
+        ai.nbytes + base.nbytes + work.nbytes + out.nbytes
+    )
+
+    del ai, base, work
     gc.collect()
 
     meta = {
         "model_label": model_name or DEFAULT_MODEL,
         "model_file": info["file"],
+        "professional_optimization": bool(professional_optimization),
+        "selected_tile_size": (
+            tile_diagnostics.get("selected_tile_size")
+            if tile_diagnostics is not None
+            else _adaptive_tile_size(bgr, info["tile"], professional=False)
+        ),
+        "tile_count": (
+            tile_diagnostics.get("tile_count") if tile_diagnostics is not None else None
+        ),
+        "tile_inference_seconds": (
+            round(tile_diagnostics.get("tile_inference_seconds", 0.0), 3)
+            if tile_diagnostics is not None else None
+        ),
+        "model_load_seconds": (
+            round(model_load_seconds, 3) if professional_optimization else None
+        ),
+        "professional_available_memory_mb": available_memory_mb,
+        "ort_intra_op_threads": (
+            max(1, min(2, os.cpu_count() or 2)) if professional_optimization else None
+        ),
         "deblur_used": deblur_used,
         "deblur_note": deblur_note,
         "face_model": face_model if faces_restored > 0 else None,
         "faces_detected": faces_detected,
         "faces_restored": faces_restored,
         "gfpgan_note": face_note,
+        "ai_blend": round(blend_strength, 3),
+        "stage1_faces_protected": stage1_faces_detected,
+        "stage1_face_blend": round(effective_face_blend, 3),
         "stage1_pixel_diff": round(stage1_diff, 2),
         "stage2_pixel_diff": round(face_diff, 2),
         "total_pixel_diff": round(total_diff, 2),
         "orig_size": (w, h),
         "output_size": (out.shape[1], out.shape[0]),
+        "requested_scale": scale,
+        "effective_scale": round(eff_scale, 4),
+        "output_capped": bool(output_capped),
+        "output_megapixels": round((out.shape[1] * out.shape[0]) / 1_000_000.0, 4),
+        "output_bytes": int(out.nbytes),
+        "image_buffer_bytes_estimate": image_buffer_bytes_estimate,
+        "memory_estimate_note": (
+            "Image-buffer estimate only; excludes ONNX model weights, runtime "
+            "activations, Python objects, and Streamlit viewer copies."
+        ),
         "elapsed": time.time() - t0,
     }
     return out, meta

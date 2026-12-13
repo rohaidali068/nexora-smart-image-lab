@@ -8,7 +8,6 @@ Powers two separate Pro Studio tools + Portrait background depth:
   2. Background Remover & Changer (transparent PNG, solid colors, presets, custom BG, scale/position)
 """
 from collections import OrderedDict
-import gc
 import os
 import threading
 import urllib.request
@@ -165,18 +164,30 @@ def _get_session():
         return _sessions[path]
 
 
+def _normalize_segmentation_input(resized_rgb: np.ndarray) -> np.ndarray:
+    """Convert resized uint8 RGB pixels to float32 [0, 1] in one allocation."""
+    return np.divide(resized_rgb, 255.0, dtype=np.float32)
+
+
 def predict_subject_mask(rgb: np.ndarray, edge_feather: int = 3) -> np.ndarray:
     """
     Run U2-Net Portable ONNX segmentation on `rgb` (uint8, HxWx3) and return
     a refined float32 foreground alpha mask in [0.0, 1.0] of shape (H, W).
     """
-    if not isinstance(rgb, np.ndarray) or rgb.ndim != 3 or rgb.shape[2] != 3:
-        raise ValueError("Expected RGB image array (H, W, 3).")
+    if (
+        not isinstance(rgb, np.ndarray)
+        or rgb.ndim != 3
+        or rgb.shape[2] != 3
+        or rgb.size == 0
+        or rgb.dtype != np.uint8
+    ):
+        raise ValueError("Expected a non-empty uint8 RGB image array (H, W, 3).")
 
     h, w = rgb.shape[:2]
     session = _get_session()
 
-    resized = cv2.resize(rgb, (320, 320), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    resized = cv2.resize(rgb, (320, 320), interpolation=cv2.INTER_AREA)
+    resized = _normalize_segmentation_input(resized)
     norm = (resized - _MEAN) / _STD
     tensor = np.transpose(norm, (2, 0, 1))[None, ...].astype(np.float32)
 
@@ -265,28 +276,31 @@ def _hex_to_rgb(hex_color: str):
 
 
 def make_preset_background(w: int, h: int, preset_name: str) -> np.ndarray:
-    """Generate clean studio gradient/bokeh backgrounds procedurally at (w, h)."""
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    yn = yy / max(1.0, float(h - 1))
-    xn = xx / max(1.0, float(w - 1))
-    dist = np.sqrt((xn - 0.5) ** 2 + (yn - 0.42) ** 2)
+    """Generate clean studio gradient/bokeh backgrounds without full coordinate grids."""
+    # One-dimensional coordinates broadcast across the image. This avoids
+    # allocating separate full-resolution X and Y coordinate arrays.
+    yn = np.arange(h, dtype=np.float32) / max(1.0, float(h - 1))
+    xn = np.arange(w, dtype=np.float32) / max(1.0, float(w - 1))
+    y = yn[:, None]
+    x = xn[None, :]
+    dist = np.sqrt((x - 0.5) ** 2 + (y - 0.42) ** 2)
 
     if preset_name == "Studio Blue-Purple Glow":
         top = np.array([15, 28, 72], np.float32)
         bot = np.array([42, 20, 82], np.float32)
-        bg = top * (1 - yn[:, :, None]) + bot * yn[:, :, None]
-        glow = np.exp(-((xn - 0.5) ** 2 + (yn - 0.35) ** 2) / 0.14)[:, :, None]
+        bg = top * (1 - y[:, :, None]) + bot * y[:, :, None]
+        glow = np.exp(-((x - 0.5) ** 2 + (y - 0.35) ** 2) / 0.14)[:, :, None]
         bg = bg + glow * np.array([45, 110, 210], np.float32)
     elif preset_name == "Soft Daylight Bokeh":
         c1 = np.array([196, 224, 248], np.float32)
         c2 = np.array([128, 174, 216], np.float32)
-        bg = c1 * (1 - yn[:, :, None]) + c2 * yn[:, :, None]
+        bg = c1 * (1 - y[:, :, None]) + c2 * y[:, :, None]
         glow = np.exp(-dist ** 2 / 0.25)[:, :, None]
         bg = bg + glow * np.array([35, 35, 28], np.float32)
     elif preset_name == "Warm Sunset Studio":
         c1 = np.array([252, 184, 128], np.float32)
         c2 = np.array([92, 46, 86], np.float32)
-        bg = c1 * (1 - yn[:, :, None]) + c2 * yn[:, :, None]
+        bg = c1 * (1 - y[:, :, None]) + c2 * y[:, :, None] + np.zeros((1, w, 1), dtype=np.float32)
     else:
         center = np.array([48, 62, 92], np.float32)
         edge = np.array([10, 14, 26], np.float32)
@@ -304,7 +318,9 @@ def _cover_resize(bg_rgb: np.ndarray, target_w: int, target_h: int) -> np.ndarra
     resized = cv2.resize(bg_rgb, (nw, nh), interpolation=interp)
     y0 = max(0, (nh - target_h) // 2)
     x0 = max(0, (nw - target_w) // 2)
-    return resized[y0:y0 + target_h, x0:x0 + target_w].copy()
+    # Return a crop view; the caller immediately converts it to float32.
+    # Avoid an intermediate target-sized uint8 copy before that conversion.
+    return resized[y0:y0 + target_h, x0:x0 + target_w]
 
 
 def _transform_subject(
@@ -315,12 +331,17 @@ def _transform_subject(
     offset_y: int = 0,
 ):
     h, w = rgb.shape[:2]
-    m = mask.astype(np.float32)
+    m = np.asarray(mask, dtype=np.float32)
     if m.shape[:2] != (h, w):
         m = cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR)
+    # Clip once into a fresh array; avoid astype(copy=True) followed by clip.
+    # np.clip does not mutate the caller's mask.
+    m = np.clip(m, 0.0, 1.0)
 
     if scale_pct == 100 and offset_x == 0 and offset_y == 0:
-        return rgb.astype(np.float32), np.clip(m, 0.0, 1.0)
+        # Keep the original uint8 source; compositing promotes it as needed.
+        # Avoid an additional full-resolution float32 RGB allocation.
+        return rgb, m
 
     sc = float(np.clip(scale_pct, 40, 160)) / 100.0
     sw = max(8, int(round(w * sc)))
@@ -380,7 +401,10 @@ def apply_background_replace(
     else:
         bg = make_preset_background(w, h, bg_choice).astype(np.float32)
 
+    # Composite in-place to avoid several extra full-resolution RGB temporaries.
+    # The background buffer is local to this call, so it is safe to reuse.
     a = m[:, :, None]
-    out = fg_f * a + bg * (1.0 - a)
-    gc.collect()
+    out = np.multiply(fg_f, a, dtype=np.float32)
+    np.multiply(bg, 1.0 - a, out=bg)
+    np.add(out, bg, out=out)
     return np.clip(out, 0, 255).astype(np.uint8)

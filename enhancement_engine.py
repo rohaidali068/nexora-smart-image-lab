@@ -372,6 +372,190 @@ def smart_ai_needed(info: dict) -> bool:
     return bool(info.get("blurry") or info.get("low_res") or info.get("compressed"))
 
 
+def _build_quality_profile(info: dict) -> dict:
+    """Convert measured image signals into a conservative, actionable processing plan."""
+    data = info or {}
+    blurry = bool(data.get("blurry"))
+    very_blurry = bool(data.get("very_blurry"))
+    noisy = bool(data.get("noisy"))
+    compressed = bool(data.get("compressed"))
+    heavy_compressed = bool(data.get("heavy_compressed"))
+    low_res = bool(data.get("low_res"))
+    lighting = bool(data.get("dark") or data.get("bright"))
+    tonal = bool(data.get("low_contrast"))
+    color = bool(data.get("dull") or data.get("cast"))
+    portrait = bool(data.get("portrait"))
+    archival_candidate = bool(data.get("archival_candidate"))
+    orientation = data.get("orientation", "square")
+
+    issues = []
+    operations = []
+    if blurry:
+        issues.append("blur")
+        operations.append("Restore fine detail")
+    if noisy:
+        issues.append("noise")
+        operations.append("Reduce image noise")
+    if compressed:
+        issues.append("compression")
+        operations.append("Reduce compression artifacts")
+    if lighting:
+        issues.append("lighting")
+        operations.append("Balance exposure and shadows")
+    if tonal:
+        issues.append("low contrast")
+        operations.append("Improve tonal contrast")
+    if color:
+        issues.append("colour")
+        operations.append("Correct colour balance")
+    if low_res:
+        issues.append("low resolution")
+        operations.append("Upscale for larger viewing")
+    if portrait:
+        operations.append("Use conservative face-detail protection")
+    if archival_candidate:
+        operations.append("Apply gentle monochrome/archival-style tonal cleanup")
+
+    needs_ai = bool(blurry or compressed or low_res)
+    needs_denoise = noisy
+    needs_tone = bool(lighting or tonal)
+    needs_color = color
+    major_issues = sum((blurry, noisy, compressed, low_res, lighting, tonal, color))
+
+    if very_blurry or heavy_compressed or major_issues >= 3:
+        processing_level = "Intensive"
+    elif major_issues:
+        processing_level = "Balanced"
+    else:
+        processing_level = "Light"
+
+    if not operations:
+        operations.append("No major correction needed; use light enhancement only")
+
+    return {
+        "issues": issues,
+        "operations": operations,
+        "processing_level": processing_level,
+        "content_type": (
+            "portrait" if portrait else
+            "archival_candidate" if archival_candidate else
+            "landscape" if orientation == "landscape" else "general"
+        ),
+        "needs_ai": needs_ai,
+        "needs_denoise": needs_denoise,
+        "needs_tone": needs_tone,
+        "needs_color": needs_color,
+        "needs_upscale": low_res,
+        "avoid_overprocessing": major_issues == 0,
+        "summary": (
+            "AI restoration is justified by the measured image issues."
+            if needs_ai else
+            "A lighter workflow is sufficient; avoid unnecessary AI processing."
+            if major_issues <= 1 else
+            "Use targeted corrections and avoid applying unrelated effects."
+        ),
+    }
+
+
+
+def compare_image_quality(before, after):
+    """Compare sharpness, noise and edge detail on a shared pixel grid.
+
+    The enhanced image is resized to the original dimensions for measurement,
+    so a larger export does not receive an artificial score advantage merely
+    because it contains more pixels. This is a diagnostic, not a perceptual
+    quality guarantee.
+    """
+    before_bgr = _pil_to_cv(before) if isinstance(before, Image.Image) else np.asarray(before)
+    after_bgr = _pil_to_cv(after) if isinstance(after, Image.Image) else np.asarray(after)
+    if (
+        before_bgr.ndim != 3 or before_bgr.shape[2] != 3 or before_bgr.size == 0
+        or after_bgr.ndim != 3 or after_bgr.shape[2] != 3 or after_bgr.size == 0
+    ):
+        raise ValueError("Quality comparison expects two non-empty three-channel images.")
+    if before_bgr.dtype != np.uint8 or after_bgr.dtype != np.uint8:
+        raise ValueError("Quality comparison expects uint8 image data.")
+
+    height, width = before_bgr.shape[:2]
+    resized = after_bgr.shape[:2] != (height, width)
+    if resized:
+        interpolation = (
+            cv2.INTER_AREA
+            if after_bgr.shape[0] >= height and after_bgr.shape[1] >= width
+            else cv2.INTER_LANCZOS4
+        )
+        after_bgr = cv2.resize(after_bgr, (width, height), interpolation=interpolation)
+
+    def measure(image):
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        sharpness = float(cv2.Laplacian(gray, cv2.CV_32F).var())
+        noise = float(_noise_sigma(gray))
+        gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+        edge_detail = float(np.mean(cv2.magnitude(gx, gy)))
+        return {
+            "sharpness": round(sharpness, 3),
+            "noise": round(noise, 3),
+            "edge_detail": round(edge_detail, 3),
+        }
+
+    before_metrics = measure(before_bgr)
+    after_metrics = measure(after_bgr)
+    delta = {
+        key: round(after_metrics[key] - before_metrics[key], 3)
+        for key in before_metrics
+    }
+
+    # Translate raw metric changes into cautious, human-readable signals.
+    # Sharpness/edge increases can also come from oversharpening, so this is
+    # diagnostic guidance rather than a perceptual quality score.
+    signals = []
+    positive = 0
+    negative = 0
+    for key, label in (
+        ("sharpness", "Sharpness"),
+        ("edge_detail", "Edge detail"),
+        ("noise", "Noise estimate"),
+    ):
+        baseline = abs(float(before_metrics[key]))
+        threshold = max(0.5 if key != "sharpness" else 1.0, baseline * 0.05)
+        change = delta[key]
+        improved = change < -threshold if key == "noise" else change > threshold
+        declined = change > threshold if key == "noise" else change < -threshold
+        if improved:
+            positive += 1
+            signals.append(f"{label}: improved")
+        elif declined:
+            negative += 1
+            signals.append(f"{label}: increased risk / declined")
+        else:
+            signals.append(f"{label}: no substantial change")
+
+    if positive and not negative:
+        assessment = "Measured indicators improved overall."
+    elif negative and not positive:
+        assessment = "One or more measured indicators declined; inspect the image before keeping this result."
+    elif positive and negative:
+        assessment = "Mixed result: some indicators improved while others declined."
+    else:
+        assessment = "No substantial change was detected in these indicators."
+
+    return {
+        "comparison_size": (width, height),
+        "enhanced_resized_for_comparison": bool(resized),
+        "before": before_metrics,
+        "after": after_metrics,
+        "delta": delta,
+        "signals": signals,
+        "assessment": assessment,
+        "note": (
+            "Measurements use the original image dimensions. They are useful diagnostics, "
+            "not a guarantee of perceived quality or facial-identity preservation. "
+            "Higher sharpness or edge detail can also reflect oversharpening."
+        ),
+    }
+
+
 def analyze_image(img):
     bgr = _pil_to_cv(img)
     h, w = bgr.shape[:2]
@@ -387,10 +571,11 @@ def analyze_image(img):
     sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     blur_need = float(np.clip((250.0 - sharp) / 250.0, 0.0, 1.0))
 
-    cy0, cx0 = max(0, h // 2 - 360), max(0, w // 2 - 360)
-    patch_gray = cv2.cvtColor(bgr[cy0:cy0 + 720, cx0:cx0 + 720], cv2.COLOR_BGR2GRAY)
-    noise = _noise_sigma(patch_gray)
-    compression = _compression_artifacts(patch_gray)
+    # Use the full analysis-sized image rather than a center-only crop, so
+    # noise and blocking estimates represent more of the photo without
+    # allocating another full-resolution grayscale image.
+    noise = _noise_sigma(gray)
+    compression = _compression_artifacts(gray)
 
     brightness = float(L.mean())
     p1, p99 = np.percentile(L, (1, 99))
@@ -405,6 +590,11 @@ def analyze_image(img):
     face_ratio = max([fh / small.shape[0] for (_, _, _, fh) in faces], default=0.0)
     skin_ratio = float((_skin_mask(small) > 0.5).mean())
     portrait = bool(faces) or skin_ratio > 0.10
+    orientation = (
+        "landscape" if w > h * 1.08 else
+        "portrait" if h > w * 1.08 else
+        "square"
+    )
 
     blurry = sharp < 150
     very_blurry = sharp < 60
@@ -418,6 +608,8 @@ def analyze_image(img):
     dull = (not mono) and saturation < 60
     cast = (not mono) and cast_strength > 18 and not portrait
     low_res = mp < 1.5
+    # This is a conservative visual-condition hint, not proof of a photo's age.
+    archival_candidate = bool(mono and low_contrast and (noisy or compressed))
 
     pts = 28 * np.clip(sharp / 300.0, 0, 1)
     pts += 14 * np.clip(1 - (noise - 1.5) / 6.0, 0, 1)
@@ -480,7 +672,7 @@ def analyze_image(img):
         who = (f"{len(faces)} face{'s' if len(faces) > 1 else ''} detected" if faces
                else "Portrait region detected")
         sug.append(("🙂", f"{who} → Identity-preserving face care",
-                    "Preserves real facial structure, eyes & hair while keeping skin texture natural."))
+                    "Face reconstruction stays OFF by default; AI upscaling can still synthesize fine facial details."))
     if low_res:
         sug.append(("📐", "Low resolution → 2x/4x AI Upscaling",
                     f"Image is {w}×{h}px ({mp:.2f} MP). 2x Upscaling or 4K improves zoom clarity."))
@@ -521,6 +713,23 @@ def analyze_image(img):
         "use_ai": bool(very_blurry or blurry or compressed or low_res),
     }
 
+    quality_profile = _build_quality_profile({
+        "blurry": blurry,
+        "very_blurry": very_blurry,
+        "noisy": noisy,
+        "compressed": compressed,
+        "heavy_compressed": heavy_compressed,
+        "low_res": low_res,
+        "dark": dark,
+        "bright": bright,
+        "low_contrast": low_contrast,
+        "dull": dull,
+        "cast": cast,
+        "portrait": portrait,
+        "orientation": orientation,
+        "archival_candidate": archival_candidate,
+    })
+
     return {
         "width": w, "height": h, "mp": mp,
         "sharp": sharp, "blur_need": blur_need, "noise": noise,
@@ -529,12 +738,14 @@ def analyze_image(img):
         "clip_hi": clip_hi, "clip_lo": clip_lo,
         "saturation": saturation, "cast_strength": cast_strength, "mono": mono,
         "faces": len(faces), "face_ratio": face_ratio,
-        "skin_ratio": skin_ratio, "portrait": portrait,
+        "skin_ratio": skin_ratio, "portrait": portrait, "orientation": orientation,
+        "archival_candidate": archival_candidate,
         "blurry": blurry, "noisy": noisy, "dark": dark, "bright": bright,
         "low_contrast": low_contrast, "blown": blown, "dull": dull,
         "cast": cast, "low_res": low_res,
         "score": score, "chips": chips, "suggestions": sug,
         "recommended": recommended,
+        "quality_profile": quality_profile,
     }
 
 
@@ -556,7 +767,7 @@ def _finish(bgr, scale, clarity, highlights, vividness, skin=None, ai_used=False
     L = lab[:, :, 0].astype(np.float32)
     k = math.sqrt(max(float(scale), 1.0))
 
-    c_scale = 0.45 if ai_used else 0.72
+    c_scale = 0.36 if ai_used else 0.72
     c = (float(np.clip(clarity, 0, 100)) / 100.0) * c_scale
 
     if c > 0.01:
@@ -701,6 +912,82 @@ def _mode_pro_ai(img, s, info=None, ai_will_run=False):
     return img
 
 
+def _professional_adaptive_strength(info, strength):
+    """Scale Professional Enhancement strength to measured image needs and content."""
+    info = info or {}
+    profile = info.get("quality_profile") or {}
+    issues = profile.get("issues", [])
+    portrait = bool(info.get("portrait"))
+    orientation = info.get("orientation", "square")
+    noisy = bool(info.get("noisy"))
+    needs_detail = bool(info.get("blurry") or info.get("compressed") or info.get("low_res"))
+
+    # Landscapes retain a little more texture enhancement; portraits and clean
+    # images use more conservative processing to avoid synthetic-looking detail.
+    factor = 1.0 if needs_detail else (0.82 if orientation == "landscape" else 0.72)
+    if noisy:
+        factor *= 0.82
+    if portrait:
+        factor *= 0.88
+    if info.get("archival_candidate"):
+        factor *= 0.82
+    return float(np.clip(float(strength) * factor, 0.35, 1.0))
+
+
+def _mode_professional(img, s, info=None, ai_will_run=False):
+    """Prepare a clean, natural input for the dedicated Professional Enhancement mode."""
+    info = info or {}
+    if info.get("cast"):
+        img = _gray_world(img, 0.30)
+    if info.get("dark"):
+        img = _auto_brightness(img, target=126)
+        img = _shadows_highlights(img, 0.20, 0.08)
+
+    adaptive_s = float(np.clip(s, 0.0, 1.0))
+    if ai_will_run:
+        # Let Real-ESRGAN recover detail; avoid aggressive pre-sharpening.
+        return img
+
+    # Honest OpenCV fallback when the AI runtime/model is unavailable.
+    need = float(np.clip(info.get("blur_need", _blur_need_quick(img)), 0.0, 1.0))
+    denoise_amount = 0.16 + 0.12 * adaptive_s
+    if info.get("noisy"):
+        denoise_amount += 0.10
+    img = _denoise(img, denoise_amount)
+    img = _auto_contrast(img, strength=0.38)
+    img = _clahe(img, 0.68 + 0.48 * adaptive_s)
+    sharpen = 0.26 + 0.26 * need + 0.08 * adaptive_s
+    if info.get("portrait"):
+        sharpen *= 0.68
+    return _unsharp(img, sharpen, 1.0)
+
+
+def _professional_color_detail(img, info, strength):
+    """Professional post-AI finish with bounded detail and natural colour."""
+    info = info or {}
+    s = float(np.clip(strength, 0.0, 1.0))
+    adaptive_s = float(np.clip(strength, 0.0, 1.0))
+    if info.get("low_contrast"):
+        img = _auto_contrast(img, strength=0.26)
+        # Apply local contrast only when analysis found a genuine contrast
+        # problem. Repeated CLAHE on already-clear faces or noisy photos can
+        # exaggerate pores, grain, and edge halos after AI upscaling.
+        clahe_clip = 0.30 if info.get("portrait") or info.get("noisy") else 0.40
+        img = _clahe(img, clip=clahe_clip, grid=10)
+    img = _vibrance(img, 0.14 + 0.12 * adaptive_s)
+    if info.get("dull"):
+        img = _saturation(img, 1.03 + 0.05 * adaptive_s)
+    need = float(np.clip(info.get("blur_need", 0.35), 0.0, 1.0))
+    # Portraits and noisy photos receive less final sharpening to reduce skin
+    # texture exaggeration, ringing and artificial edge halos.
+    detail = 0.08 + 0.10 * need + 0.025 * adaptive_s
+    if info.get("portrait"):
+        detail *= 0.58
+    if info.get("noisy"):
+        detail *= 0.78
+    return _unsharp(img, detail, 1.0)
+
+
 def _mode_ai_fallback(img, s, info, mode):
     """Apply natural local restoration when a requested AI model fails at runtime."""
     info = info or {}
@@ -718,6 +1005,8 @@ def _mode_ai_fallback(img, s, info, mode):
         return _mode_ultra_hd(img, s, info, ai_will_run=False)
     if mode == "Professional AI Restoration":
         return _mode_pro_ai(img, s, info, ai_will_run=False)
+    if mode == config.PROFESSIONAL_MODE:
+        return _mode_professional(img, s, info, ai_will_run=False)
     return _smart_sharpen(img, need, s)
 
 
@@ -740,7 +1029,10 @@ def _remini_color_detail(img, info, strength):
     # A small final edge pass helps fine details read clearly after upscaling.
     # Keep the amount bounded to protect skin and avoid crunchy outlines.
     need = float(np.clip(info.get("blur_need", 0.35), 0.0, 1.0))
-    return _unsharp(img, 0.10 + 0.16 * need + 0.05 * s, 1.0)
+    # Keep AI finishing deliberately restrained: Real-ESRGAN has already
+    # synthesized edges, so a strong second sharpen can create halos and
+    # make skin texture look artificial. The user's clarity control remains active.
+    return _unsharp(img, 0.06 + 0.08 * need + 0.03 * s, 1.0)
 
 
 def _mode_portrait(img, s, info=None):
@@ -797,6 +1089,7 @@ _MODE_FUNCTIONS = {
     "HD Enhancement": _mode_hd,
     "Ultra HD Enhancement": _mode_ultra_hd,
     "Professional AI Restoration": _mode_pro_ai,
+    config.PROFESSIONAL_MODE: _mode_professional,
     "Portrait Enhancement": _mode_portrait,
     "Old Photo Restoration": _mode_old_photo,
     "Auto Enhance": _mode_hd,
@@ -828,11 +1121,13 @@ def enhance_image(
 
     if info is None:
         info = analyze_image(img)
+    if mode == config.PROFESSIONAL_MODE:
+        s = _professional_adaptive_strength(info, s)
 
     is_fast = mode == "Fast Enhancement"
     is_ai_mode = upscaler is not None and not is_fast
 
-    if is_ai_mode and mode in ("Ultra HD Enhancement", "Professional AI Restoration"):
+    if is_ai_mode and mode in ("Ultra HD Enhancement", "Professional AI Restoration", config.PROFESSIONAL_MODE):
         bgr = _MODE_FUNCTIONS[mode](bgr, s, info, ai_will_run=True)
     elif mode == config.SMART_MODE:
         bgr = _mode_smart(bgr, s, info, ai_will_run=is_ai_mode)
@@ -863,15 +1158,32 @@ def enhance_image(
             bgr = _mode_ai_fallback(bgr, s, info, mode)
             if scale > 1.001:
                 bgr = _upscale_classic(bgr, scale)
+            elif scale < 0.999:
+                height, width = bgr.shape[:2]
+                bgr = cv2.resize(
+                    bgr,
+                    (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+                    interpolation=cv2.INTER_AREA,
+                )
     elif scale > 1.001:
         bgr = _upscale_classic(bgr, scale)
+    elif scale < 0.999:
+        height, width = bgr.shape[:2]
+        bgr = cv2.resize(
+            bgr,
+            (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
 
-    # Post-AI Remini-inspired polish: natural tone, richer muted colours,
-    # gentle local contrast and restrained detail sharpening. No face synthesis
-    # is performed here, so facial geometry and identity remain untouched.
+    # Post-AI polish uses restrained tone, colour and edge adjustments.
+    # Face reconstruction is not performed here, but AI super-resolution can
+    # still synthesize or alter fine facial details; identity is not guaranteed.
     if ai_used:
         bgr = _shadows_highlights(bgr, 0.18 + 0.15 * s, 0.10)
-        bgr = _remini_color_detail(bgr, info, s)
+        if mode == config.PROFESSIONAL_MODE:
+            bgr = _professional_color_detail(bgr, info, s)
+        else:
+            bgr = _remini_color_detail(bgr, info, s)
 
     if is_fast:
         bgr = _finish(bgr, scale, clarity * 0.55, highlights, vividness, skin=None, ai_used=False)
