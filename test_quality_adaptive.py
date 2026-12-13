@@ -50,6 +50,15 @@ class ProfessionalAdaptiveProcessingTests(unittest.TestCase):
         )
         self.assertGreater(landscape, general)
 
+    def test_archival_candidate_uses_conservative_strength(self):
+        normal = _professional_adaptive_strength(
+            {"blurry": True}, 0.82
+        )
+        archival = _professional_adaptive_strength(
+            {"blurry": True, "archival_candidate": True}, 0.82
+        )
+        self.assertLess(archival, normal)
+
     def test_portrait_detail_finish_uses_bounded_output(self):
         image = np.full((24, 32, 3), 128, dtype=np.uint8)
         result = _professional_color_detail(
