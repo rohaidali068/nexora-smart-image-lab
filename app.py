@@ -408,6 +408,7 @@ DEFAULTS = {
     "k_clar": 68,
     "k_ai": True,
     "k_ai_model": DEFAULT_MODEL,
+    "k_professional_quality": "Best Quality",
     "k_deblur": False,
     "k_gfpgan": False,
     "k_face_model": FACE_MODELS[0],
@@ -1125,6 +1126,20 @@ with st.sidebar:
     )
     fast_selected = st.session_state.k_mode == "Fast Enhancement"
     professional_selected = st.session_state.k_mode == config.PROFESSIONAL_MODE
+    if professional_selected:
+        st.selectbox(
+            "Professional AI quality",
+            ["Best Quality", "Fast Professional"],
+            key="k_professional_quality",
+            help=(
+                "Best Quality uses RealESRGAN x4plus and takes longer. "
+                "Fast Professional uses the lightweight Real-ESRGAN model."
+            ),
+        )
+        st.caption(
+            "Both profiles retain conservative face-region protection; "
+            "face reconstruction remains disabled."
+        )
     st.toggle(
         "Optional face retouching",
         key="k_face",
@@ -1276,7 +1291,8 @@ def _build_proc_signature(source_key, eff_scale):
         [
             source_key, ss.k_mode, int(ss.k_strength), round(eff_scale, 3),
             bool(ss.k_face), int(ss.k_face_light), int(ss.k_hl), int(ss.k_viv),
-            int(ss.k_clar), bool(ss.k_ai), ss.k_ai_model, bool(ss.k_deblur),
+            int(ss.k_clar), bool(ss.k_ai), ss.k_ai_model,
+            ss.get("k_professional_quality", "Best Quality"), bool(ss.k_deblur),
             bool(ss.k_gfpgan), ss.k_face_model, int(ss.k_gfpgan_strength),
             int(ss.k_codeformer_fidelity),
         ],
@@ -1353,11 +1369,20 @@ def run_enhancement(
         ai_meta_box = {}
         upscaler = None
         if use_ai:
-            model = (
-                "Best quality (very slow)"
-                if is_professional and "Best quality (very slow)" in AI_MODELS
-                else ss.k_ai_model
-            )
+            if is_professional:
+                professional_fast = (
+                    ss.get("k_professional_quality", "Best Quality")
+                    == "Fast Professional"
+                )
+                model = (
+                    "Fast (recommended for laptops)"
+                    if professional_fast
+                    else "Best quality (very slow)"
+                )
+                if model not in AI_MODELS:
+                    model = DEFAULT_MODEL
+            else:
+                model = ss.k_ai_model
             gfp_str = float(ss.k_gfpgan_strength) / 100.0
             cf_fid = float(ss.k_codeformer_fidelity) / 100.0
             f_model = ss.k_face_model
@@ -1384,6 +1409,7 @@ def run_enhancement(
                     face_protection_blend=(
                         0.38 if is_professional and info.get("portrait") else None
                     ),
+                    professional_optimization=is_professional,
                 )
                 ai_meta_box["meta"] = meta
                 return out_bgr
