@@ -1660,6 +1660,21 @@ with tab_enhance:
                             s2 = "Stage 2: Off / Not Applied"
 
                         st.info(f"**AI Processing: Completed** ({res['secs']:.1f}s) — {s1} • {s2}")
+                        if ai_meta.get("professional_optimization"):
+                            diag_memory = ai_meta.get("professional_available_memory_mb")
+                            diag_memory_text = (
+                                f"{diag_memory} MB available"
+                                if diag_memory is not None else "not reported"
+                            )
+                            st.caption(
+                                "Professional diagnostics — "
+                                f"tile: {ai_meta.get('selected_tile_size', 'n/a')} px • "
+                                f"tiles: {ai_meta.get('tile_count', 'n/a')} • "
+                                f"model load: {ai_meta.get('model_load_seconds', 'n/a')} s • "
+                                f"tile inference: {ai_meta.get('tile_inference_seconds', 'n/a')} s • "
+                                f"memory before AI: {diag_memory_text} • "
+                                f"ONNX threads: {ai_meta.get('ort_intra_op_threads', 'n/a')}"
+                            )
                         if ai_meta.get("gfpgan_note"):
                             st.warning(ai_meta["gfpgan_note"])
                     else:
