@@ -320,7 +320,9 @@ def _transform_subject(
         m = cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR)
 
     if scale_pct == 100 and offset_x == 0 and offset_y == 0:
-        return rgb.astype(np.float32), np.clip(m, 0.0, 1.0)
+        # Keep the original uint8 source; compositing promotes it as needed.
+        # Avoid an additional full-resolution float32 RGB allocation.
+        return rgb, np.clip(m, 0.0, 1.0)
 
     sc = float(np.clip(scale_pct, 40, 160)) / 100.0
     sw = max(8, int(round(w * sc)))
