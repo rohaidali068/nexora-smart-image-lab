@@ -249,20 +249,16 @@ def add_record(
 
 
 def get_history(limit=30, owner=None):
-    """Return newest records first; callers should always provide the signed-in owner."""
+    """Return history only for an explicitly supplied signed-in owner."""
+    if not owner:
+        return []
     cleanup_expired()
     safe_limit = max(1, min(int(limit), 100))
     with get_connection() as conn:
-        if owner is None:
-            rows = conn.execute(
-                "SELECT * FROM history ORDER BY id DESC LIMIT ?",
-                (safe_limit,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM history WHERE owner = ? ORDER BY id DESC LIMIT ?",
-                (owner, safe_limit),
-            ).fetchall()
+        rows = conn.execute(
+            "SELECT * FROM history WHERE owner = ? ORDER BY id DESC LIMIT ?",
+            (owner, safe_limit),
+        ).fetchall()
     return rows
 
 
@@ -326,27 +322,22 @@ def health_check():
 
 
 def delete_record(record_id, owner=None):
-    """Delete one record and its image files, verifying owner when provided."""
+    """Delete one record only when its signed-in owner is explicitly supplied."""
+    if not owner:
+        return False
     with get_connection() as conn:
-        if owner is not None:
-            row = conn.execute(
-                "SELECT original_path, enhanced_path FROM history WHERE id = ? AND owner = ?",
-                (int(record_id), owner),
-            ).fetchone()
-            if row:
-                _delete_files(row["original_path"], row["enhanced_path"])
-                conn.execute(
-                    "DELETE FROM history WHERE id = ? AND owner = ?",
-                    (int(record_id), owner),
-                )
-        else:
-            row = conn.execute(
-                "SELECT original_path, enhanced_path FROM history WHERE id = ?",
-                (int(record_id),),
-            ).fetchone()
-            if row:
-                _delete_files(row["original_path"], row["enhanced_path"])
-            conn.execute("DELETE FROM history WHERE id = ?", (int(record_id),))
+        row = conn.execute(
+            "SELECT original_path, enhanced_path FROM history WHERE id = ? AND owner = ?",
+            (int(record_id), owner),
+        ).fetchone()
+        if not row:
+            return False
+        _delete_files(row["original_path"], row["enhanced_path"])
+        conn.execute(
+            "DELETE FROM history WHERE id = ? AND owner = ?",
+            (int(record_id), owner),
+        )
+        return True
 
 
 def cleanup_expired():
