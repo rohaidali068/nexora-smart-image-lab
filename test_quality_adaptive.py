@@ -39,6 +39,17 @@ class ProfessionalAdaptiveProcessingTests(unittest.TestCase):
         self.assertLess(strength, 0.82)
         self.assertGreaterEqual(strength, 0.35)
 
+    def test_clean_landscape_keeps_more_texture_than_clean_general_image(self):
+        general = _professional_adaptive_strength(
+            {"orientation": "square", "quality_profile": {"issues": []}},
+            0.82,
+        )
+        landscape = _professional_adaptive_strength(
+            {"orientation": "landscape", "quality_profile": {"issues": []}},
+            0.82,
+        )
+        self.assertGreater(landscape, general)
+
     def test_portrait_detail_finish_uses_bounded_output(self):
         image = np.full((24, 32, 3), 128, dtype=np.uint8)
         result = _professional_color_detail(
