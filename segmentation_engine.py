@@ -320,14 +320,17 @@ def _transform_subject(
     offset_y: int = 0,
 ):
     h, w = rgb.shape[:2]
-    m = mask.astype(np.float32)
+    m = np.asarray(mask, dtype=np.float32)
     if m.shape[:2] != (h, w):
         m = cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR)
+    # Clip once into a fresh array; avoid astype(copy=True) followed by clip.
+    # np.clip does not mutate the caller's mask.
+    m = np.clip(m, 0.0, 1.0)
 
     if scale_pct == 100 and offset_x == 0 and offset_y == 0:
         # Keep the original uint8 source; compositing promotes it as needed.
         # Avoid an additional full-resolution float32 RGB allocation.
-        return rgb, np.clip(m, 0.0, 1.0)
+        return rgb, m
 
     sc = float(np.clip(scale_pct, 40, 160)) / 100.0
     sw = max(8, int(round(w * sc)))
