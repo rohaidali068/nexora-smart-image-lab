@@ -1734,6 +1734,11 @@ with tab_about:
         """,
         unsafe_allow_html=True,
     )
+    st.info(
+        "Storage note: local SQLite accounts and history are suitable for local/demo use. "
+        "Streamlit Community Cloud local files are not permanent; production accounts and "
+        "history require managed database and image storage."
+    )
     st.caption("BSCS Final Year Project • NUML University, Peshawar Campus")
 
 
