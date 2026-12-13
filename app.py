@@ -1695,7 +1695,7 @@ with tab_about:
                 <li>Visual Studio Code is used for development.</li>
                 <li>GitHub is used for source-code management.</li>
                 <li>Streamlit Community Cloud is used for hosting.</li>
-                <li>The web application has also been converted into an Android application.</li>
+                <li>The responsive web interface supports desktop and mobile browsers.</li>
               </ul>
             </div>
             """,
