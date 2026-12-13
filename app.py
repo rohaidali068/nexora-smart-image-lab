@@ -338,6 +338,28 @@ div[data-testid="stExpander"] { border: 1px solid rgba(110,160,255,.35); border-
   border: 1px solid rgba(110,160,255,.4); border-radius: 16px; padding: .85rem; margin-bottom: .9rem;
   background: rgba(11, 20, 51, .65);
 }
+.nx-workflow {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+  margin: .35rem 0 1.1rem 0;
+}
+.nx-workflow-step {
+  display: flex; align-items: flex-start; gap: .7rem; padding: .8rem .9rem;
+  border: 1px solid rgba(110,160,255,.28); border-radius: 14px;
+  background: linear-gradient(145deg, rgba(17,32,80,.86), rgba(11,20,51,.78));
+}
+.nx-workflow-step .n {
+  display: grid; place-items: center; width: 28px; height: 28px; flex: none;
+  border-radius: 9px; color: #dff4ff; font-weight: 800;
+  background: rgba(56,189,248,.16); border: 1px solid rgba(56,189,248,.4);
+}
+.nx-workflow-step b { display: block; color: #fff; font-size: .9rem; }
+.nx-workflow-step small { display: block; color: #9db4de; line-height: 1.4; margin-top: 2px; }
+div[data-testid="stProgress"] > div > div > div {
+  background: linear-gradient(90deg, #38bdf8, #6a8bff, #a78bfa);
+}
+@media (max-width: 720px) {
+  .nx-workflow { grid-template-columns: 1fr; }
+}
 
 @media (max-width: 900px) {
   .block-container { padding-top: 1rem; padding-left: .75rem; padding-right: .75rem; }
@@ -1423,6 +1445,14 @@ def run_enhancement(
 
 
 with tab_enhance:
+    st.markdown(
+        '<div class="nx-workflow">'
+        '<div class="nx-workflow-step"><span class="n">1</span><div><b>Upload & analyze</b><small>Choose a supported photo and review its quality report.</small></div></div>'
+        '<div class="nx-workflow-step"><span class="n">2</span><div><b>Enhance & compare</b><small>Select a mode, process the image, and inspect the full-resolution result.</small></div></div>'
+        '<div class="nx-workflow-step"><span class="n">3</span><div><b>Download & revisit</b><small>Export your image or find it in your private 48-hour history.</small></div></div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
     uploaded = st.file_uploader(
         "Upload a photo (PNG, JPG, JPEG, WEBP)",
         type=config.ALLOWED_TYPES,
