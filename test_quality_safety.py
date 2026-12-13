@@ -47,7 +47,22 @@ from segmentation_engine import (
     _transform_subject,
     apply_background_replace,
     make_preset_background,
+    _normalize_segmentation_input,
 )
+
+
+class SegmentationInputNormalizationTests(unittest.TestCase):
+    def test_uint8_normalization_matches_previous_float32_result(self):
+        rng = np.random.default_rng(2026)
+        pixels = rng.integers(0, 256, size=(19, 23, 3), dtype=np.uint8)
+
+        expected = pixels.astype(np.float32) / 255.0
+        actual = _normalize_segmentation_input(pixels)
+
+        self.assertEqual(actual.dtype, np.float32)
+        np.testing.assert_array_equal(actual, expected)
+        self.assertGreaterEqual(float(actual.min()), 0.0)
+        self.assertLessEqual(float(actual.max()), 1.0)
 
 
 class BackgroundSubjectMemoryTests(unittest.TestCase):
