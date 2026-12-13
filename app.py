@@ -760,12 +760,20 @@ def result_summary_html(res):
 def stats_html(res):
     b, a = res["before"], res["after"]
     engine = "Two-Stage AI" if res["report"]["ai_used"] else "NEXORA OpenCV"
+    professional_buffer = ""
+    ai_meta = res.get("ai_meta") or {}
+    if res.get("report", {}).get("mode") == config.PROFESSIONAL_MODE and ai_meta.get("output_bytes") is not None:
+        buffer_mb = ai_meta["output_bytes"] / (1024.0 * 1024.0)
+        professional_buffer = (
+            f'<div class="nx-stat"><small>AI output buffer</small><b>{buffer_mb:.1f} MB</b></div>'
+        )
     return (
         '<div class="nx-stats">'
         f'<div class="nx-stat"><small>Original</small><b>{b.width} × {b.height}</b></div>'
         f'<div class="nx-stat"><small>Enhanced</small><b>{a.width} × {a.height}</b></div>'
         f'<div class="nx-stat"><small>Time</small><b>{res["secs"]:.1f}s</b></div>'
-        f'<div class="nx-stat"><small>Engine</small><b>{engine}</b></div></div>'
+        f'<div class="nx-stat"><small>Engine</small><b>{engine}</b></div>'
+        f'{professional_buffer}</div>'
     )
 
 
