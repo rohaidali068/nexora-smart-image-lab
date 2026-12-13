@@ -385,6 +385,7 @@ def _build_quality_profile(info: dict) -> dict:
     tonal = bool(data.get("low_contrast"))
     color = bool(data.get("dull") or data.get("cast"))
     portrait = bool(data.get("portrait"))
+    archival_candidate = bool(data.get("archival_candidate"))
     orientation = data.get("orientation", "square")
 
     issues = []
@@ -412,6 +413,8 @@ def _build_quality_profile(info: dict) -> dict:
         operations.append("Upscale for larger viewing")
     if portrait:
         operations.append("Use conservative face-detail protection")
+    if archival_candidate:
+        operations.append("Apply gentle monochrome/archival-style tonal cleanup")
 
     needs_ai = bool(blurry or compressed or low_res)
     needs_denoise = noisy
@@ -433,7 +436,11 @@ def _build_quality_profile(info: dict) -> dict:
         "issues": issues,
         "operations": operations,
         "processing_level": processing_level,
-        "content_type": "portrait" if portrait else ("landscape" if orientation == "landscape" else "general"),
+        "content_type": (
+            "portrait" if portrait else
+            "archival_candidate" if archival_candidate else
+            "landscape" if orientation == "landscape" else "general"
+        ),
         "needs_ai": needs_ai,
         "needs_denoise": needs_denoise,
         "needs_tone": needs_tone,
@@ -502,6 +509,8 @@ def analyze_image(img):
     dull = (not mono) and saturation < 60
     cast = (not mono) and cast_strength > 18 and not portrait
     low_res = mp < 1.5
+    # This is a conservative visual-condition hint, not proof of a photo's age.
+    archival_candidate = bool(mono and low_contrast and (noisy or compressed))
 
     pts = 28 * np.clip(sharp / 300.0, 0, 1)
     pts += 14 * np.clip(1 - (noise - 1.5) / 6.0, 0, 1)
@@ -619,6 +628,7 @@ def analyze_image(img):
         "cast": cast,
         "portrait": portrait,
         "orientation": orientation,
+        "archival_candidate": archival_candidate,
     })
 
     return {
@@ -630,6 +640,7 @@ def analyze_image(img):
         "saturation": saturation, "cast_strength": cast_strength, "mono": mono,
         "faces": len(faces), "face_ratio": face_ratio,
         "skin_ratio": skin_ratio, "portrait": portrait, "orientation": orientation,
+        "archival_candidate": archival_candidate,
         "blurry": blurry, "noisy": noisy, "dark": dark, "bright": bright,
         "low_contrast": low_contrast, "blown": blown, "dull": dull,
         "cast": cast, "low_res": low_res,
@@ -819,6 +830,8 @@ def _professional_adaptive_strength(info, strength):
         factor *= 0.82
     if portrait:
         factor *= 0.88
+    if info.get("archival_candidate"):
+        factor *= 0.82
     return float(np.clip(float(strength) * factor, 0.35, 1.0))
 
 
