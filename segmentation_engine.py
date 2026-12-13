@@ -8,7 +8,6 @@ Powers two separate Pro Studio tools + Portrait background depth:
   2. Background Remover & Changer (transparent PNG, solid colors, presets, custom BG, scale/position)
 """
 from collections import OrderedDict
-import gc
 import os
 import threading
 import urllib.request
@@ -175,8 +174,14 @@ def predict_subject_mask(rgb: np.ndarray, edge_feather: int = 3) -> np.ndarray:
     Run U2-Net Portable ONNX segmentation on `rgb` (uint8, HxWx3) and return
     a refined float32 foreground alpha mask in [0.0, 1.0] of shape (H, W).
     """
-    if not isinstance(rgb, np.ndarray) or rgb.ndim != 3 or rgb.shape[2] != 3:
-        raise ValueError("Expected RGB image array (H, W, 3).")
+    if (
+        not isinstance(rgb, np.ndarray)
+        or rgb.ndim != 3
+        or rgb.shape[2] != 3
+        or rgb.size == 0
+        or rgb.dtype != np.uint8
+    ):
+        raise ValueError("Expected a non-empty uint8 RGB image array (H, W, 3).")
 
     h, w = rgb.shape[:2]
     session = _get_session()
@@ -402,5 +407,4 @@ def apply_background_replace(
     out = np.multiply(fg_f, a, dtype=np.float32)
     np.multiply(bg, 1.0 - a, out=bg)
     np.add(out, bg, out=out)
-    gc.collect()
     return np.clip(out, 0, 255).astype(np.uint8)
