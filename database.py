@@ -113,6 +113,7 @@ def init_db():
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL AND email != ''"
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_history_owner ON history(owner)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_history_expiry ON history(expires_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_email)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_login_history_user ON login_history(user_email)")
 
@@ -248,30 +249,80 @@ def add_record(
 
 
 def get_history(limit=30, owner=None):
-    """Return newest records first. Strictly scoped when owner is provided."""
+    """Return newest records first; callers should always provide the signed-in owner."""
     cleanup_expired()
+    safe_limit = max(1, min(int(limit), 100))
     with get_connection() as conn:
         if owner is None:
             rows = conn.execute(
                 "SELECT * FROM history ORDER BY id DESC LIMIT ?",
-                (int(limit),),
+                (safe_limit,),
             ).fetchall()
         else:
             rows = conn.execute(
                 "SELECT * FROM history WHERE owner = ? ORDER BY id DESC LIMIT ?",
-                (owner, int(limit)),
+                (owner, safe_limit),
             ).fetchall()
     return rows
 
 
+def _managed_image_path(path):
+    """Resolve a stored image path and accept only NEXORA upload/output folders."""
+    if not path:
+        return None
+    try:
+        candidate = Path(path).resolve()
+        allowed_roots = (
+            Path(config.UPLOAD_DIR).resolve(),
+            Path(config.OUTPUT_DIR).resolve(),
+        )
+        if any(candidate != root and candidate.is_relative_to(root) for root in allowed_roots):
+            return candidate
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+    return None
+
+
 def _delete_files(*paths):
-    for p in paths:
-        if not p:
+    """Delete only image files inside the app's managed upload/output directories."""
+    for raw_path in paths:
+        managed = _managed_image_path(raw_path)
+        if managed is None:
             continue
         try:
-            Path(p).unlink(missing_ok=True)
-        except Exception:
+            managed.unlink(missing_ok=True)
+        except OSError:
             pass
+
+
+def health_check():
+    """Return a small, read-only SQLite integrity and schema diagnostic."""
+    required_tables = {"history", "users", "user_sessions", "login_history"}
+    try:
+        with get_connection() as conn:
+            integrity_row = conn.execute("PRAGMA quick_check").fetchone()
+            integrity = integrity_row[0] if integrity_row else "unknown"
+            tables = {
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            missing_tables = sorted(required_tables - tables)
+            return {
+                "ok": integrity == "ok" and not missing_tables,
+                "integrity": integrity,
+                "missing_tables": missing_tables,
+                "database_path": str(config.DB_PATH),
+            }
+    except (sqlite3.Error, OSError) as exc:
+        return {
+            "ok": False,
+            "integrity": "error",
+            "missing_tables": sorted(required_tables),
+            "error": str(exc),
+            "database_path": str(config.DB_PATH),
+        }
 
 
 def delete_record(record_id, owner=None):
