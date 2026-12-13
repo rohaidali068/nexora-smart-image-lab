@@ -805,13 +805,11 @@ def _professional_adaptive_strength(info, strength):
 
     # Avoid pushing clean photos unnecessarily; prioritize recovery when detail
     # loss is measured, and remain more conservative on portraits/noisy images.
-    factor = 0.72 if not issues else 1.0
+    factor = 1.0 if needs_detail else 0.72
     if noisy:
         factor *= 0.82
     if portrait:
         factor *= 0.88
-    if needs_detail:
-        factor = max(factor, 0.88 if portrait else 1.0)
     return float(np.clip(float(strength) * factor, 0.35, 1.0))
 
 
@@ -824,7 +822,7 @@ def _mode_professional(img, s, info=None, ai_will_run=False):
         img = _auto_brightness(img, target=126)
         img = _shadows_highlights(img, 0.20, 0.08)
 
-    adaptive_s = _professional_adaptive_strength(info, s)
+    adaptive_s = float(np.clip(s, 0.0, 1.0))
     if ai_will_run:
         # Let Real-ESRGAN recover detail; avoid aggressive pre-sharpening.
         return img
@@ -847,7 +845,7 @@ def _professional_color_detail(img, info, strength):
     """Professional post-AI finish with bounded detail and natural colour."""
     info = info or {}
     s = float(np.clip(strength, 0.0, 1.0))
-    adaptive_s = _professional_adaptive_strength(info, s)
+    adaptive_s = float(np.clip(strength, 0.0, 1.0))
     if info.get("low_contrast"):
         img = _auto_contrast(img, strength=0.26)
     clahe_clip = 0.42 if info.get("portrait") or info.get("noisy") else 0.50
@@ -995,12 +993,12 @@ def enhance_image(
 ):
     mode = mode or config.SMART_MODE
     s = float(np.clip(strength, 0, 100)) / 100.0
-    if mode == config.PROFESSIONAL_MODE:
-        s = _professional_adaptive_strength(info, s)
     bgr = _pil_to_cv(img)
 
     if info is None:
         info = analyze_image(img)
+    if mode == config.PROFESSIONAL_MODE:
+        s = _professional_adaptive_strength(info, s)
 
     is_fast = mode == "Fast Enhancement"
     is_ai_mode = upscaler is not None and not is_fast
