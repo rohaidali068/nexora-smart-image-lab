@@ -43,6 +43,34 @@ from ml_engine import (
 )
 
 from unittest.mock import patch
+from segmentation_engine import _transform_subject, apply_background_replace
+
+
+class BackgroundSubjectMemoryTests(unittest.TestCase):
+    def test_default_subject_transform_reuses_uint8_source(self):
+        image = np.full((24, 32, 3), 120, dtype=np.uint8)
+        mask = np.full((24, 32), 0.75, dtype=np.float32)
+
+        foreground, alpha = _transform_subject(image, mask)
+
+        self.assertIs(foreground, image)
+        self.assertEqual(foreground.dtype, np.uint8)
+        self.assertEqual(alpha.dtype, np.float32)
+        np.testing.assert_allclose(alpha, mask)
+
+    def test_default_background_replacement_preserves_rgb_and_alpha(self):
+        image = np.full((12, 16, 3), 120, dtype=np.uint8)
+        mask = np.full((12, 16), 0.5, dtype=np.float32)
+
+        result = apply_background_replace(
+            image,
+            mask,
+            bg_choice="Transparent (PNG)",
+        )
+
+        self.assertEqual(result.shape, (12, 16, 4))
+        np.testing.assert_array_equal(result[:, :, :3], image)
+        self.assertTrue(np.all(result[:, :, 3] == 128))
 
 
 class ProStudioSegmentationMaskCacheTests(unittest.TestCase):
