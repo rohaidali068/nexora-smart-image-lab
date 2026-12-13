@@ -694,7 +694,9 @@ def _adaptive_tile_size(
         )
         # Unknown memory stays conservative. More available RAM permits larger
         # tiles, reducing ONNX calls without creating a whole-image tensor.
-        if available is None or available < 1500:
+        if available is None:
+            limit = 96
+        elif available < 1500:
             limit = 64
         elif available < 2800:
             limit = 96
