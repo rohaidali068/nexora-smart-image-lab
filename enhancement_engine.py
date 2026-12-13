@@ -969,8 +969,11 @@ def _professional_color_detail(img, info, strength):
     adaptive_s = float(np.clip(strength, 0.0, 1.0))
     if info.get("low_contrast"):
         img = _auto_contrast(img, strength=0.26)
-    clahe_clip = 0.42 if info.get("portrait") or info.get("noisy") else 0.50
-    img = _clahe(img, clip=clahe_clip, grid=10)
+        # Apply local contrast only when analysis found a genuine contrast
+        # problem. Repeated CLAHE on already-clear faces or noisy photos can
+        # exaggerate pores, grain, and edge halos after AI upscaling.
+        clahe_clip = 0.30 if info.get("portrait") or info.get("noisy") else 0.40
+        img = _clahe(img, clip=clahe_clip, grid=10)
     img = _vibrance(img, 0.14 + 0.12 * adaptive_s)
     if info.get("dull"):
         img = _saturation(img, 1.03 + 0.05 * adaptive_s)
