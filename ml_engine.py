@@ -670,11 +670,40 @@ def _run_tile(session, tile_bgr):
     return cv2.cvtColor(out, cv2.COLOR_RGB2BGR)
 
 
-def _adaptive_tile_size(img, preferred_tile):
-    """Choose conservative tiles for larger inputs without extra dependencies."""
+def _available_memory_mb():
+    """Return currently available physical memory when psutil is installed."""
+    try:
+        import psutil
+        return max(0, int(psutil.virtual_memory().available // (1024 * 1024)))
+    except Exception:
+        return None
+
+
+def _adaptive_tile_size(
+    img, preferred_tile, professional=False, available_memory_mb=None
+):
+    """Choose tile sizes by image dimensions, with a memory-aware pro profile."""
     h, w = img.shape[:2]
     megapixels = (h * w) / 1_000_000.0
     preferred = max(64, int(preferred_tile))
+
+    if professional:
+        available = (
+            _available_memory_mb()
+            if available_memory_mb is None else max(0, int(available_memory_mb))
+        )
+        # Unknown memory stays conservative. More available RAM permits larger
+        # tiles, reducing ONNX calls without creating a whole-image tensor.
+        if available is None or available < 1500:
+            limit = 64
+        elif available < 2800:
+            limit = 96
+        else:
+            limit = 128
+        if megapixels >= 24:
+            limit = min(limit, 64)
+        return min(preferred, limit)
+
     if megapixels >= 24:
         return min(preferred, 64)
     if megapixels >= 12:
@@ -707,7 +736,8 @@ def _resolve_output_size(width, height, scale, max_side=None):
 
 
 def _run_tiled(
-    session, img, tile, pad, progress=None, cancel_check=None, output_size=None
+    session, img, tile, pad, progress=None, cancel_check=None, output_size=None,
+    professional_optimization=False,
 ):
     """Run overlapping AI tiles directly into the requested output canvas.
 
@@ -727,7 +757,9 @@ def _run_tiled(
     tile = int(tile)
     if tile < 1:
         raise ValueError("Real-ESRGAN tile size must be at least 1 pixel.")
-    tile = _adaptive_tile_size(img, tile)
+    tile = _adaptive_tile_size(
+        img, tile, professional=professional_optimization
+    )
     pad = int(pad)
     if pad < 0:
         raise ValueError("Real-ESRGAN tile padding cannot be negative.")
@@ -1160,6 +1192,7 @@ def ml_upscale_detailed(
     progress=None,
     cancel_check=None,
     face_protection_blend=None,
+    professional_optimization=False,
 ):
     """
     Stage 1: Optional NAFNet Deblur -> Real-ESRGAN Super-Resolution
@@ -1218,6 +1251,7 @@ def ml_upscale_detailed(
         progress=progress,
         cancel_check=cancel_check,
         output_size=target,
+        professional_optimization=professional_optimization,
     )
 
     del session, src
@@ -1315,6 +1349,10 @@ def ml_upscale_detailed(
     meta = {
         "model_label": model_name or DEFAULT_MODEL,
         "model_file": info["file"],
+        "professional_optimization": bool(professional_optimization),
+        "selected_tile_size": _adaptive_tile_size(
+            bgr, info["tile"], professional=professional_optimization
+        ),
         "deblur_used": deblur_used,
         "deblur_note": deblur_note,
         "face_model": face_model if faces_restored > 0 else None,
