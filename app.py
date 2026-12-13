@@ -1037,6 +1037,8 @@ with st.sidebar:
         help="Enabled by default. Smart Auto and Portrait Enhancement skip AI on clean images; Ultra HD and Professional AI use it when enabled. Turn off for OpenCV-only processing.",
     )
     st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected)
+    if st.session_state.k_mode == config.PROFESSIONAL_MODE:
+        st.caption("Professional Enhancement automatically uses the Best quality AI model. Other modes keep your selected AI model.")
 
     st.toggle(
         "AI Deblurring (NAFNet)",
@@ -1151,6 +1153,7 @@ def run_enhancement(
         is_fast = mode == "Fast Enhancement"
         is_ultra = mode == "Ultra HD Enhancement"
         is_pro_ai = mode == "Professional AI Restoration"
+        is_professional = mode == config.PROFESSIONAL_MODE
         is_smart_ai = (mode == config.SMART_MODE) and smart_ai_needed(info)
         is_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
 
@@ -1178,7 +1181,10 @@ def run_enhancement(
         # A blurry image should receive deblurring before super-resolution.
         # NAFNet is downloaded only when needed; if unavailable, Real-ESRGAN and
         # the OpenCV fallback still complete the enhancement.
-        want_deblur = False if is_fast else bool(
+        # Professional Enhancement uses its dedicated higher-quality SR model.
+        # Keep optional NAFNet deblurring off in this mode to avoid a separate
+        # model's edge-tile failures; all other modes retain their existing logic.
+        want_deblur = False if (is_fast or is_professional) else bool(
             use_ai and (ss.k_deblur or info.get("blurry") or is_pro_ai)
         )
         deblur_download_note = None
@@ -1201,7 +1207,11 @@ def run_enhancement(
         ai_meta_box = {}
         upscaler = None
         if use_ai:
-            model = ss.k_ai_model
+            model = (
+                "Best quality (very slow)"
+                if is_professional and "Best quality (very slow)" in AI_MODELS
+                else ss.k_ai_model
+            )
             gfp_str = float(ss.k_gfpgan_strength) / 100.0
             cf_fid = float(ss.k_codeformer_fidelity) / 100.0
             f_model = ss.k_face_model
