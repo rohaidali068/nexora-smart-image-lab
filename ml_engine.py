@@ -1314,7 +1314,7 @@ def ml_upscale_detailed(
         "requested_scale": scale,
         "effective_scale": round(eff_scale, 4),
         "output_capped": bool(output_capped),
-        "output_megapixels": round((out.shape[1] * out.shape[0]) / 1_000_000.0, 3),
+        "output_megapixels": round((out.shape[1] * out.shape[0]) / 1_000_000.0, 4),
         "output_bytes": int(out.nbytes),
         "elapsed": time.time() - t0,
     }
