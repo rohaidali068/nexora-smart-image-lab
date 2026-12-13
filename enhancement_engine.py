@@ -457,6 +457,66 @@ def _build_quality_profile(info: dict) -> dict:
     }
 
 
+
+def compare_image_quality(before, after):
+    """Compare sharpness, noise and edge detail on a shared pixel grid.
+
+    The enhanced image is resized to the original dimensions for measurement,
+    so a larger export does not receive an artificial score advantage merely
+    because it contains more pixels. This is a diagnostic, not a perceptual
+    quality guarantee.
+    """
+    before_bgr = _pil_to_cv(before) if isinstance(before, Image.Image) else np.asarray(before)
+    after_bgr = _pil_to_cv(after) if isinstance(after, Image.Image) else np.asarray(after)
+    if (
+        before_bgr.ndim != 3 or before_bgr.shape[2] != 3 or before_bgr.size == 0
+        or after_bgr.ndim != 3 or after_bgr.shape[2] != 3 or after_bgr.size == 0
+    ):
+        raise ValueError("Quality comparison expects two non-empty three-channel images.")
+    if before_bgr.dtype != np.uint8 or after_bgr.dtype != np.uint8:
+        raise ValueError("Quality comparison expects uint8 image data.")
+
+    height, width = before_bgr.shape[:2]
+    resized = after_bgr.shape[:2] != (height, width)
+    if resized:
+        interpolation = (
+            cv2.INTER_AREA
+            if after_bgr.shape[0] >= height and after_bgr.shape[1] >= width
+            else cv2.INTER_LANCZOS4
+        )
+        after_bgr = cv2.resize(after_bgr, (width, height), interpolation=interpolation)
+
+    def measure(image):
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        sharpness = float(cv2.Laplacian(gray, cv2.CV_32F).var())
+        noise = float(_noise_sigma(gray))
+        gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+        edge_detail = float(np.mean(cv2.magnitude(gx, gy)))
+        return {
+            "sharpness": round(sharpness, 3),
+            "noise": round(noise, 3),
+            "edge_detail": round(edge_detail, 3),
+        }
+
+    before_metrics = measure(before_bgr)
+    after_metrics = measure(after_bgr)
+    return {
+        "comparison_size": (width, height),
+        "enhanced_resized_for_comparison": bool(resized),
+        "before": before_metrics,
+        "after": after_metrics,
+        "delta": {
+            key: round(after_metrics[key] - before_metrics[key], 3)
+            for key in before_metrics
+        },
+        "note": (
+            "Measurements use the original image dimensions. They are useful diagnostics, "
+            "not a guarantee of perceived quality or facial-identity preservation."
+        ),
+    }
+
+
 def analyze_image(img):
     bgr = _pil_to_cv(img)
     h, w = bgr.shape[:2]
