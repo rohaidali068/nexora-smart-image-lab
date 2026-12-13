@@ -775,6 +775,12 @@ def stats_html(res):
         professional_buffer = (
             f'<div class="nx-stat"><small>AI output buffer</small><b>{buffer_mb:.1f} MB</b></div>'
         )
+        estimated_bytes = ai_meta.get("image_buffer_bytes_estimate")
+        if estimated_bytes is not None:
+            estimated_mb = estimated_bytes / (1024.0 * 1024.0)
+            professional_buffer += (
+                f'<div class="nx-stat"><small>Image-buffer estimate*</small><b>{estimated_mb:.1f} MB</b></div>'
+            )
     return (
         '<div class="nx-stats">'
         f'<div class="nx-stat"><small>Original</small><b>{b.width} × {b.height}</b></div>'
@@ -782,6 +788,10 @@ def stats_html(res):
         f'<div class="nx-stat"><small>Time</small><b>{res["secs"]:.1f}s</b></div>'
         f'<div class="nx-stat"><small>Engine</small><b>{engine}</b></div>'
         f'{professional_buffer}</div>'
+        + (
+            '<small style="color:#9db4de">*Image-buffer estimate excludes ONNX model memory and runtime activations.</small>'
+            if professional_buffer else ""
+        )
     )
 
 
