@@ -307,7 +307,9 @@ def _cover_resize(bg_rgb: np.ndarray, target_w: int, target_h: int) -> np.ndarra
     resized = cv2.resize(bg_rgb, (nw, nh), interpolation=interp)
     y0 = max(0, (nh - target_h) // 2)
     x0 = max(0, (nw - target_w) // 2)
-    return resized[y0:y0 + target_h, x0:x0 + target_w].copy()
+    # Return a crop view; the caller immediately converts it to float32.
+    # Avoid an intermediate target-sized uint8 copy before that conversion.
+    return resized[y0:y0 + target_h, x0:x0 + target_w]
 
 
 def _transform_subject(
