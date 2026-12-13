@@ -332,29 +332,33 @@ def delete_record(record_id, owner=None):
         ).fetchone()
         if not row:
             return False
-        _delete_files(row["original_path"], row["enhanced_path"])
+        paths = (row["original_path"], row["enhanced_path"])
         conn.execute(
             "DELETE FROM history WHERE id = ? AND owner = ?",
             (int(record_id), owner),
         )
-        return True
+    # Remove files only after the database deletion commits successfully.
+    _delete_files(*paths)
+    return True
 
 
 def cleanup_expired():
-    """Delete expired history images and expired persistent sessions."""
+    """Delete expired history records, then remove their managed image files."""
     now = datetime.now().isoformat(timespec="seconds")
-    removed = 0
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT id, original_path, enhanced_path FROM history WHERE expires_at <= ?",
             (now,),
         ).fetchall()
         for row in rows:
-            _delete_files(row["original_path"], row["enhanced_path"])
             conn.execute("DELETE FROM history WHERE id = ?", (row["id"],))
-            removed += 1
         conn.execute(
             "DELETE FROM user_sessions WHERE expires_at <= ? OR revoked = 1",
             (now,),
         )
-    return removed
+    # Database changes are committed before file cleanup. A failed unlink may
+    # leave an orphan file, but cannot leave a history row pointing to a file
+    # that was already deleted by this cleanup pass.
+    for row in rows:
+        _delete_files(row["original_path"], row["enhanced_path"])
+    return len(rows)
