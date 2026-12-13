@@ -9,6 +9,7 @@ import gc
 import hashlib
 import io
 import json
+import os
 import time
 import uuid
 from datetime import datetime
@@ -469,21 +470,35 @@ def target_scale(size_label, w, h):
 
 
 def save_result(name, before, after, mode, scale):
-    rid = uuid.uuid4().hex[:10]
+    """Persist both images and the history row as one recoverable operation."""
+    rid = uuid.uuid4().hex
     original_path = config.UPLOAD_DIR / f"{rid}_original.jpg"
     enhanced_path = config.OUTPUT_DIR / f"{rid}_enhanced.jpg"
-    before.save(original_path, "JPEG", quality=90)
-    after.save(enhanced_path, "JPEG", quality=94, subsampling=0)
-    database.add_record(
-        name,
-        mode,
-        int(round(scale)),
-        str(original_path),
-        str(enhanced_path),
-        owner=auth.current_owner(),
-        output_width=after.width,
-        output_height=after.height,
-    )
+    original_tmp = config.UPLOAD_DIR / f".{rid}_original.tmp"
+    enhanced_tmp = config.OUTPUT_DIR / f".{rid}_enhanced.tmp"
+
+    try:
+        before.save(original_tmp, format="JPEG", quality=90)
+        after.save(enhanced_tmp, format="JPEG", quality=94, subsampling=0)
+        os.replace(original_tmp, original_path)
+        os.replace(enhanced_tmp, enhanced_path)
+        return database.add_record(
+            name,
+            mode,
+            int(round(scale)),
+            str(original_path),
+            str(enhanced_path),
+            owner=auth.current_owner(),
+            output_width=after.width,
+            output_height=after.height,
+        )
+    except Exception:
+        for path in (original_tmp, enhanced_tmp, original_path, enhanced_path):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 @st.cache_data(show_spinner=False, max_entries=24)
@@ -651,6 +666,29 @@ def step_badge_html(text: str, pct: float = None):
         'box-shadow:0 8px 28px rgba(0,0,0,.55);max-width:90vw;text-align:center;">'
         f'⚡ {text}{pct_txt}</div>'
     )
+
+def _processing_error_message(error):
+    """Translate common processing failures into actionable, user-safe guidance."""
+    detail = str(error or "Unknown processing error")
+    lowered = detail.lower()
+    if "memoryerror" in lowered or "out of memory" in lowered or "cannot allocate memory" in lowered:
+        return (
+            "Your computer ran out of available memory while processing this image. "
+            "Try Original Resolution or 2x output, close other applications, and retry."
+        )
+    if "onnxruntime" in lowered or "pad node" in lowered or "executionprovider" in lowered:
+        return (
+            "The AI model could not complete this image. Retry with AI disabled or choose "
+            "a smaller output. Professional Enhancement keeps its dedicated model isolated."
+        )
+    if "database" in lowered or "sqlite" in lowered or "disk is full" in lowered:
+        return (
+            "The image was processed, but NEXORA could not safely save its history record. "
+            "Check available disk space and the local database, then retry."
+        )
+    if "decompression bomb" in lowered or "cannot identify image" in lowered or "image file is truncated" in lowered:
+        return "NEXORA could not read this image safely. Try exporting it again as JPG or PNG and upload it once more."
+    return "NEXORA could not finish this operation. Retry once; if it happens again, share the technical details below."
 
 
 # ----------------------------------------------------------------------
@@ -1212,6 +1250,7 @@ def run_enhancement(
 ):
     ss = st.session_state
     overlay_slot.markdown(loading_html(), unsafe_allow_html=True)
+    step_slot.progress(0.03, text="Starting NEXORA image processing...")
 
     try:
         mode = ss.k_mode
@@ -1243,7 +1282,7 @@ def run_enhancement(
         if ss.get("result") is not None and ss.get("proc_sig") == sig:
             return True, None
 
-        step_slot.markdown(step_badge_html("Analyzing & preparing your image..."), unsafe_allow_html=True)
+        step_slot.progress(0.08, text="Analyzing and preparing your image...")
 
         # A blurry image should receive deblurring before super-resolution.
         # NAFNet is downloaded only when needed; if unavailable, Real-ESRGAN and
@@ -1259,9 +1298,9 @@ def run_enhancement(
             try:
                 step_slot.markdown(step_badge_html("Preparing NAFNet AI deblurring model..."), unsafe_allow_html=True)
                 download_deblur_model(
-                    progress=lambda frac: step_slot.markdown(
-                        step_badge_html("Downloading NAFNet deblurring model...", pct=frac),
-                        unsafe_allow_html=True,
+                    progress=lambda frac: step_slot.progress(
+                        0.08 + 0.16 * max(0.0, min(1.0, float(frac))),
+                        text=f"Downloading NAFNet model... {int(float(frac) * 100)}%",
                     )
                 )
             except Exception as deblur_exc:
@@ -1282,13 +1321,14 @@ def run_enhancement(
             gfp_str = float(ss.k_gfpgan_strength) / 100.0
             cf_fid = float(ss.k_codeformer_fidelity) / 100.0
             f_model = ss.k_face_model
-            step_slot.markdown(step_badge_html(f"Stage 1: Loading AI model ({model})..."), unsafe_allow_html=True)
+            step_slot.progress(0.20, text=f"Loading AI model: {model}...")
 
             def _prog(frac, done, total):
-                stage_txt = f"Stage 1: Real-ESRGAN tile {done}/{total}"
+                stage_txt = f"AI enhancement: tile {done}/{total}"
                 if use_gfp and frac >= 0.99:
                     stage_txt = f"Stage 2: Restoring faces ({f_model})..."
-                step_slot.markdown(step_badge_html(stage_txt, pct=frac), unsafe_allow_html=True)
+                overall = 0.26 + 0.60 * max(0.0, min(1.0, float(frac)))
+                step_slot.progress(overall, text=stage_txt)
 
             def _run_ai(bgr, sc):
                 out_bgr, meta = ml_upscale_detailed(
@@ -1310,7 +1350,7 @@ def run_enhancement(
 
             upscaler = _run_ai
         else:
-            step_slot.markdown(step_badge_html(f"Optimizing image ({mode})..."), unsafe_allow_html=True)
+            step_slot.progress(0.20, text=f"Applying {mode}...")
 
         t0 = time.time()
         enhance_input = original if use_ai else processing_image
@@ -1342,14 +1382,15 @@ def run_enhancement(
         if (is_ultra or is_pro_ai or ss.k_ai) and not ml_available():
             missing_notes.append("ONNX Runtime is unavailable; used OpenCV engine instead.")
 
-        step_slot.markdown(step_badge_html("Finalizing comparison viewer & downloads..."), unsafe_allow_html=True)
+        step_slot.progress(0.90, text="Checking enhanced image quality...")
         after_info = analyze_image(enhanced)
         quality_evaluation = (
             compare_image_quality(original, enhanced)
             if is_professional else None
         )
-        save_result(name, original, enhanced, mode, eff_scale)
         viewer_html, viewer_h = build_viewer(original, enhanced)
+        step_slot.progress(0.97, text="Saving image and updating your history...")
+        save_result(name, original, enhanced, mode, eff_scale)
         ss.result = {
             "before": original,
             "after": enhanced,
@@ -1384,7 +1425,7 @@ def run_enhancement(
 with tab_enhance:
     uploaded = st.file_uploader(
         "Upload a photo (PNG, JPG, JPEG, WEBP)",
-        type=None,
+        type=config.ALLOWED_TYPES,
         key="enh_upload",
     )
 
@@ -1515,7 +1556,9 @@ with tab_enhance:
                     if ok:
                         st.rerun()
                     else:
-                        st.error(f"Enhancement failed: {err}")
+                        st.error(_processing_error_message(err))
+        with st.expander("Technical details (for troubleshooting)"):
+            st.code(str(err)[:3000])
 
             res = st.session_state.result
             if res is not None:
@@ -1674,6 +1717,14 @@ with tab_history:
         f"Files are automatically deleted after {config.RETENTION_HOURS} hours."
     )
 
+    if st.button("🩺 Check local database health", key="history_db_health"):
+        health = database.health_check()
+        if health.get("ok"):
+            st.success("SQLite integrity check passed and required tables are available.")
+        else:
+            st.error("Database health check needs attention.")
+            st.json({k: v for k, v in health.items() if k != "database_path"})
+
     records = database.get_history(limit=15, owner=auth.current_owner())
     if not records:
         st.info("No enhanced photos in your account yet.")
@@ -1688,7 +1739,10 @@ with tab_history:
                 if enhanced_path.exists():
                     show_orig = st.toggle("Show original", value=False, key=f"horig_{rec['id']}")
                     target_path = orig_path if (show_orig and orig_path.exists()) else enhanced_path
-                    st.image(history_thumb(str(target_path), target_path.stat().st_mtime), use_container_width=True)
+                    try:
+                        st.image(history_thumb(str(target_path), target_path.stat().st_mtime), use_container_width=True)
+                    except Exception:
+                        st.warning("This history image cannot be previewed. You can delete this record and upload the original again.")
                     st.write(f"**{rec['original_name']}**")
 
                     dims = (
