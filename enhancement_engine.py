@@ -702,6 +702,42 @@ def _mode_pro_ai(img, s, info=None, ai_will_run=False):
     return img
 
 
+def _mode_professional(img, s, info=None, ai_will_run=False):
+    """Prepare a clean, natural input for the dedicated Professional Enhancement mode."""
+    info = info or {}
+    if info.get("cast"):
+        img = _gray_world(img, 0.30)
+    if info.get("dark"):
+        img = _auto_brightness(img, target=126)
+        img = _shadows_highlights(img, 0.20, 0.08)
+
+    if ai_will_run:
+        # Let Real-ESRGAN recover detail; avoid aggressive pre-sharpening.
+        return img
+
+    # Honest OpenCV fallback when the AI runtime/model is unavailable.
+    need = float(np.clip(info.get("blur_need", _blur_need_quick(img)), 0.0, 1.0))
+    img = _denoise(img, 0.20 + 0.14 * s)
+    img = _auto_contrast(img, strength=0.42)
+    img = _clahe(img, 0.78 + 0.58 * s)
+    return _unsharp(img, 0.38 + 0.34 * need + 0.12 * s, 1.1)
+
+
+def _professional_color_detail(img, info, strength):
+    """Professional post-AI finish with bounded detail and natural colour."""
+    info = info or {}
+    s = float(np.clip(strength, 0.0, 1.0))
+    if info.get("low_contrast"):
+        img = _auto_contrast(img, strength=0.30)
+    img = _clahe(img, clip=0.52, grid=10)
+    img = _vibrance(img, 0.18 + 0.14 * s)
+    if info.get("dull"):
+        img = _saturation(img, 1.04 + 0.06 * s)
+    need = float(np.clip(info.get("blur_need", 0.35), 0.0, 1.0))
+    # Keep the final sharpening modest to limit halos and synthetic skin texture.
+    return _unsharp(img, 0.10 + 0.12 * need + 0.04 * s, 1.0)
+
+
 def _mode_ai_fallback(img, s, info, mode):
     """Apply natural local restoration when a requested AI model fails at runtime."""
     info = info or {}
@@ -719,6 +755,8 @@ def _mode_ai_fallback(img, s, info, mode):
         return _mode_ultra_hd(img, s, info, ai_will_run=False)
     if mode == "Professional AI Restoration":
         return _mode_pro_ai(img, s, info, ai_will_run=False)
+    if mode == config.PROFESSIONAL_MODE:
+        return _mode_professional(img, s, info, ai_will_run=False)
     return _smart_sharpen(img, need, s)
 
 
@@ -801,6 +839,7 @@ _MODE_FUNCTIONS = {
     "HD Enhancement": _mode_hd,
     "Ultra HD Enhancement": _mode_ultra_hd,
     "Professional AI Restoration": _mode_pro_ai,
+    config.PROFESSIONAL_MODE: _mode_professional,
     "Portrait Enhancement": _mode_portrait,
     "Old Photo Restoration": _mode_old_photo,
     "Auto Enhance": _mode_hd,
@@ -836,7 +875,7 @@ def enhance_image(
     is_fast = mode == "Fast Enhancement"
     is_ai_mode = upscaler is not None and not is_fast
 
-    if is_ai_mode and mode in ("Ultra HD Enhancement", "Professional AI Restoration"):
+    if is_ai_mode and mode in ("Ultra HD Enhancement", "Professional AI Restoration", config.PROFESSIONAL_MODE):
         bgr = _MODE_FUNCTIONS[mode](bgr, s, info, ai_will_run=True)
     elif mode == config.SMART_MODE:
         bgr = _mode_smart(bgr, s, info, ai_will_run=is_ai_mode)
@@ -889,7 +928,10 @@ def enhance_image(
     # still synthesize or alter fine facial details; identity is not guaranteed.
     if ai_used:
         bgr = _shadows_highlights(bgr, 0.18 + 0.15 * s, 0.10)
-        bgr = _remini_color_detail(bgr, info, s)
+        if mode == config.PROFESSIONAL_MODE:
+            bgr = _professional_color_detail(bgr, info, s)
+        else:
+            bgr = _remini_color_detail(bgr, info, s)
 
     if is_fast:
         bgr = _finish(bgr, scale, clarity * 0.55, highlights, vividness, skin=None, ai_used=False)
