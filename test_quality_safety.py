@@ -78,6 +78,44 @@ class BackgroundSubjectMemoryTests(unittest.TestCase):
 
 
 
+class CoverResizeMemoryTests(unittest.TestCase):
+    def test_cover_resize_pixels_match_reference_crop(self):
+        source = np.arange(7 * 11 * 3, dtype=np.uint8).reshape(7, 11, 3)
+        target_w, target_h = 8, 8
+        bh, bw = source.shape[:2]
+        scale = max(target_w / bw, target_h / bh)
+        nw, nh = max(1, int(round(bw * scale))), max(1, int(round(bh * scale)))
+        resized = cv2.resize(source, (nw, nh), interpolation=cv2.INTER_LANCZOS4)
+        y0 = max(0, (nh - target_h) // 2)
+        x0 = max(0, (nw - target_w) // 2)
+        expected = resized[y0:y0 + target_h, x0:x0 + target_w].copy()
+
+        from segmentation_engine import _cover_resize
+        actual = _cover_resize(source, target_w, target_h)
+
+        np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(actual.shape, (target_h, target_w, 3))
+        self.assertEqual(actual.dtype, np.uint8)
+
+    def test_custom_background_conversion_remains_float32_and_pixel_exact(self):
+        source = np.zeros((5, 9, 3), dtype=np.uint8)
+        custom = np.arange(7 * 11 * 3, dtype=np.uint8).reshape(7, 11, 3)
+        mask = np.zeros((5, 9), dtype=np.float32)
+
+        from segmentation_engine import _cover_resize
+        expected_bg = _cover_resize(custom, 9, 5).astype(np.float32)
+        expected = expected_bg.astype(np.uint8)
+
+        actual = apply_background_replace(
+            source,
+            mask,
+            bg_choice="Custom Uploaded Image",
+            custom_bg_rgb=custom,
+        )
+
+        np.testing.assert_array_equal(actual, expected)
+
+
 class BackgroundCompositeMemoryTests(unittest.TestCase):
     def test_background_composite_matches_reference_pixels(self):
         image = np.array(
