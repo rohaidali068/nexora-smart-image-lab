@@ -283,7 +283,7 @@ def make_preset_background(w: int, h: int, preset_name: str) -> np.ndarray:
     elif preset_name == "Soft Daylight Bokeh":
         c1 = np.array([196, 224, 248], np.float32)
         c2 = np.array([128, 174, 216], np.float32)
-        bg = c1 * (1 - y[:, :, None]) + c2 * y[:, :, None]
+        bg = c1 * (1 - y[:, :, None]) + c2 * y[:, :, None] + np.zeros((1, w, 1), dtype=np.float32)
         glow = np.exp(-dist ** 2 / 0.25)[:, :, None]
         bg = bg + glow * np.array([35, 35, 28], np.float32)
     elif preset_name == "Warm Sunset Studio":
