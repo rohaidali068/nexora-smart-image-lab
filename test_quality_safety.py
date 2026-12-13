@@ -21,6 +21,7 @@ from edit_studio import (
     _reset_param_values,
     image_download_factory,
     apply_adjustments,
+    apply_studio_pipeline,
     _cached_measurement,
     _cached_studio_preview,
     _clear_preview_caches,
@@ -102,6 +103,53 @@ class ProStudioSegmentationMaskCacheTests(unittest.TestCase):
         self.assertEqual(second.shape, mask_b.shape)
         np.testing.assert_allclose(first, mask_a, atol=0.2)
         np.testing.assert_allclose(second, mask_b, atol=0.2)
+
+
+class ProStudioSkipUnusedSegmentationTests(unittest.TestCase):
+    def test_zero_intensity_background_blur_skips_segmentation(self):
+        state = {"ps_cache": {}, "ps_seg_error": None}
+        image = np.zeros((32, 40, 3), dtype=np.uint8)
+        params = dict(DEFAULTS)
+        params["bg_blur_on"] = True
+        params["bg_blur_amount"] = 0
+
+        with patch("edit_studio.st.session_state", state), patch(
+            "edit_studio.segmentation_engine.predict_subject_mask"
+        ) as predict:
+            result = apply_studio_pipeline(image, params)
+
+        predict.assert_not_called()
+        self.assertIs(result, image)
+
+    def test_background_removal_still_runs_segmentation(self):
+        state = {
+            "ps_cache": {},
+            "ps_seg_cache": {},
+            "ps_src_id": "source-1",
+            "ps_ai_applied": False,
+            "ps_bg_choice": "Pure White",
+            "ps_bg_hex": "#FFFFFF",
+            "ps_bg_custom_arr": None,
+        }
+        image = np.zeros((32, 40, 3), dtype=np.uint8)
+        mask = np.ones((32, 40), dtype=np.float32)
+        replacement = np.full_like(image, 255)
+        params = dict(DEFAULTS)
+        params["bg_rem_on"] = True
+        params["bg_blur_on"] = True
+        params["bg_blur_amount"] = 0
+
+        with patch("edit_studio.st.session_state", state), patch(
+            "edit_studio.segmentation_engine.predict_subject_mask",
+            return_value=mask,
+        ) as predict, patch(
+            "edit_studio.segmentation_engine.apply_background_replace",
+            return_value=replacement,
+        ):
+            result = apply_studio_pipeline(image, params)
+
+        predict.assert_called_once_with(image, edge_feather=0)
+        np.testing.assert_array_equal(result, replacement)
 
 
 class ProStudioPreviewImageTests(unittest.TestCase):
