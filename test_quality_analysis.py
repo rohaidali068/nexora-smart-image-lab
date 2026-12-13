@@ -1,8 +1,12 @@
 """Model-free tests for NEXORA's image quality analysis plan."""
 
 import unittest
+from unittest.mock import patch
 
-from enhancement_engine import _build_quality_profile
+import numpy as np
+from PIL import Image
+
+from enhancement_engine import _build_quality_profile, analyze_image
 
 
 class QualityProfileTests(unittest.TestCase):
@@ -57,6 +61,23 @@ class QualityProfileTests(unittest.TestCase):
             profile["operations"],
         )
         self.assertFalse(profile["needs_ai"])
+
+    def test_image_analysis_returns_integrated_quality_profile(self):
+        image = Image.fromarray(
+            np.full((64, 64, 3), 128, dtype=np.uint8),
+            mode="RGB",
+        )
+        with patch("enhancement_engine._noise_sigma", return_value=1.0), patch(
+            "enhancement_engine._compression_artifacts", return_value=1.0
+        ), patch("enhancement_engine._detect_faces", return_value=[]), patch(
+            "enhancement_engine._skin_mask",
+            return_value=np.zeros((64, 64), dtype=np.float32),
+        ):
+            info = analyze_image(image)
+
+        self.assertIn("quality_profile", info)
+        self.assertTrue(info["quality_profile"]["needs_ai"])
+        self.assertTrue(info["quality_profile"]["needs_upscale"])
 
 
 if __name__ == "__main__":
