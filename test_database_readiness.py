@@ -34,6 +34,14 @@ class DatabaseReadinessTests(unittest.TestCase):
             item.stop()
         self.temp_dir.cleanup()
 
+    def test_connection_context_closes_database_handle(self):
+        conn = database.get_connection()
+        with conn:
+            self.assertEqual(conn.execute("SELECT 1").fetchone()[0], 1)
+
+        with self.assertRaises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+
     def test_health_check_reports_valid_schema_and_integrity(self):
         health = database.health_check()
         self.assertTrue(health["ok"])
