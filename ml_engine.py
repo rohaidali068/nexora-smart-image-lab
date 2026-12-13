@@ -739,7 +739,7 @@ def _resolve_output_size(width, height, scale, max_side=None):
 
 def _run_tiled(
     session, img, tile, pad, progress=None, cancel_check=None, output_size=None,
-    professional_optimization=False,
+    professional_optimization=False, diagnostics=None, available_memory_mb=None,
 ):
     """Run overlapping AI tiles directly into the requested output canvas.
 
@@ -760,7 +760,10 @@ def _run_tiled(
     if tile < 1:
         raise ValueError("Real-ESRGAN tile size must be at least 1 pixel.")
     tile = _adaptive_tile_size(
-        img, tile, professional=professional_optimization
+        img,
+        tile,
+        professional=professional_optimization,
+        available_memory_mb=available_memory_mb,
     )
     pad = int(pad)
     if pad < 0:
@@ -781,6 +784,11 @@ def _run_tiled(
     out = np.empty((out_h, out_w, 3), dtype=np.uint8)
     total_tiles = max(1, ((h + tile - 1) // tile) * ((w + tile - 1) // tile))
     done_tiles = 0
+    inference_started = time.perf_counter()
+    if diagnostics is not None:
+        diagnostics["selected_tile_size"] = tile
+        diagnostics["tile_count"] = total_tiles
+        diagnostics["available_memory_mb"] = available_memory_mb
 
     for y in range(0, h, tile):
         for x in range(0, w, tile):
@@ -820,6 +828,9 @@ def _run_tiled(
             done_tiles += 1
             if progress is not None:
                 progress(done_tiles / total_tiles, done_tiles, total_tiles)
+
+    if diagnostics is not None:
+        diagnostics["tile_inference_seconds"] = time.perf_counter() - inference_started
 
     return out
 
@@ -1242,7 +1253,13 @@ def ml_upscale_detailed(
                 "proceeding with Real-ESRGAN super-resolution."
             )
 
+    available_memory_mb = (
+        _available_memory_mb() if professional_optimization else None
+    )
+    model_load_started = time.perf_counter()
     session = _get_session(model_name)
+    model_load_seconds = time.perf_counter() - model_load_started
+    tile_diagnostics = {} if professional_optimization else None
 
     # Tiled inference can now consume the original-resolution source directly.
     # Adaptive tile sizing, rather than whole-image downscaling, controls the
@@ -1257,6 +1274,8 @@ def ml_upscale_detailed(
         cancel_check=cancel_check,
         output_size=target,
         professional_optimization=professional_optimization,
+        diagnostics=tile_diagnostics,
+        available_memory_mb=available_memory_mb,
     )
 
     del session, src
@@ -1355,8 +1374,24 @@ def ml_upscale_detailed(
         "model_label": model_name or DEFAULT_MODEL,
         "model_file": info["file"],
         "professional_optimization": bool(professional_optimization),
-        "selected_tile_size": _adaptive_tile_size(
-            bgr, info["tile"], professional=professional_optimization
+        "selected_tile_size": (
+            tile_diagnostics.get("selected_tile_size")
+            if tile_diagnostics is not None
+            else _adaptive_tile_size(bgr, info["tile"], professional=False)
+        ),
+        "tile_count": (
+            tile_diagnostics.get("tile_count") if tile_diagnostics is not None else None
+        ),
+        "tile_inference_seconds": (
+            round(tile_diagnostics.get("tile_inference_seconds", 0.0), 3)
+            if tile_diagnostics is not None else None
+        ),
+        "model_load_seconds": (
+            round(model_load_seconds, 3) if professional_optimization else None
+        ),
+        "professional_available_memory_mb": available_memory_mb,
+        "ort_intra_op_threads": (
+            max(1, min(2, os.cpu_count() or 2)) if professional_optimization else None
         ),
         "deblur_used": deblur_used,
         "deblur_note": deblur_note,
