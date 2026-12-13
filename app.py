@@ -963,7 +963,23 @@ with st.sidebar:
     theme.sidebar_panel()
     auth.account_activity_panel()
 
-    st.header("⚙️ Enhance Settings")
+    st.header("⚙️ Enhancement Tools")
+    if st.button("✨ Professional Enhancement", key="sb_professional_enhancement", type="primary", use_container_width=True):
+        st.session_state.k_mode = config.PROFESSIONAL_MODE
+        st.session_state.k_strength = 82
+        st.session_state.k_size = "2x Upscaling"
+        st.session_state.k_ai = True
+        st.session_state.k_deblur = False
+        st.session_state.k_gfpgan = False
+        st.session_state.k_face = False
+        st.session_state.k_face_light = 0
+        st.session_state.k_hl = 48
+        st.session_state.k_viv = 58
+        st.session_state.k_clar = 82
+        st.session_state.result = None
+        st.session_state.proc_sig = None
+        st.rerun()
+    st.caption("One-click premium AI detail recovery and natural photo finishing.")
     st.selectbox("Enhancement mode", list(config.MODES.keys()), key="k_mode")
     st.caption(config.MODES[st.session_state.k_mode])
 
