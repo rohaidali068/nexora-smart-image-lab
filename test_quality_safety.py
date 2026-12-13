@@ -120,7 +120,11 @@ class BackgroundCompositeMemoryTests(unittest.TestCase):
         )
 
         np.testing.assert_array_equal(result[:, 0], image[:, 0])
-        np.testing.assert_array_equal(result[:, 1:], np.array([200, 100, 50], dtype=np.uint8))
+        expected_background = np.broadcast_to(
+            np.array([200, 100, 50], dtype=np.uint8),
+            result[:, 1:].shape,
+        )
+        np.testing.assert_array_equal(result[:, 1:], expected_background)
 
 
 class PresetBackgroundMemoryTests(unittest.TestCase):
