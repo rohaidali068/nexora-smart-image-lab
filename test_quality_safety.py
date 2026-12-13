@@ -43,7 +43,11 @@ from ml_engine import (
 )
 
 from unittest.mock import patch
-from segmentation_engine import _transform_subject, apply_background_replace
+from segmentation_engine import (
+    _transform_subject,
+    apply_background_replace,
+    make_preset_background,
+)
 
 
 class BackgroundSubjectMemoryTests(unittest.TestCase):
@@ -71,6 +75,59 @@ class BackgroundSubjectMemoryTests(unittest.TestCase):
         self.assertEqual(result.shape, (12, 16, 4))
         np.testing.assert_array_equal(result[:, :, :3], image)
         self.assertTrue(np.all(result[:, :, 3] == 128))
+
+
+
+class PresetBackgroundMemoryTests(unittest.TestCase):
+    def _reference_background(self, w, h, preset_name):
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        yn = yy / max(1.0, float(h - 1))
+        xn = xx / max(1.0, float(w - 1))
+        dist = np.sqrt((xn - 0.5) ** 2 + (yn - 0.42) ** 2)
+
+        if preset_name == "Studio Blue-Purple Glow":
+            top = np.array([15, 28, 72], np.float32)
+            bot = np.array([42, 20, 82], np.float32)
+            bg = top * (1 - yn[:, :, None]) + bot * yn[:, :, None]
+            glow = np.exp(-((xn - 0.5) ** 2 + (yn - 0.35) ** 2) / 0.14)[:, :, None]
+            bg = bg + glow * np.array([45, 110, 210], np.float32)
+        elif preset_name == "Soft Daylight Bokeh":
+            c1 = np.array([196, 224, 248], np.float32)
+            c2 = np.array([128, 174, 216], np.float32)
+            bg = c1 * (1 - yn[:, :, None]) + c2 * yn[:, :, None]
+            glow = np.exp(-dist ** 2 / 0.25)[:, :, None]
+            bg = bg + glow * np.array([35, 35, 28], np.float32)
+        elif preset_name == "Warm Sunset Studio":
+            c1 = np.array([252, 184, 128], np.float32)
+            c2 = np.array([92, 46, 86], np.float32)
+            bg = c1 * (1 - yn[:, :, None]) + c2 * yn[:, :, None]
+        else:
+            center = np.array([48, 62, 92], np.float32)
+            edge = np.array([10, 14, 26], np.float32)
+            t = np.clip(dist * 1.45, 0.0, 1.0)[:, :, None]
+            bg = center * (1 - t) + edge * t
+
+        return np.clip(bg, 0, 255).astype(np.uint8)
+
+    def test_all_studio_presets_match_previous_pixel_output(self):
+        presets = (
+            "Studio Blue-Purple Glow",
+            "Soft Daylight Bokeh",
+            "Warm Sunset Studio",
+            "Dark Luxury Vignette",
+        )
+        for preset in presets:
+            with self.subTest(preset=preset):
+                expected = self._reference_background(37, 23, preset)
+                actual = make_preset_background(37, 23, preset)
+                np.testing.assert_array_equal(actual, expected)
+
+    def test_preset_background_supports_single_pixel_dimensions(self):
+        for width, height in ((1, 1), (1, 8), (9, 1)):
+            with self.subTest(size=(width, height)):
+                result = make_preset_background(width, height, "Studio Blue-Purple Glow")
+                self.assertEqual(result.shape, (height, width, 3))
+                self.assertEqual(result.dtype, np.uint8)
 
 
 class ProStudioSegmentationMaskCacheTests(unittest.TestCase):
