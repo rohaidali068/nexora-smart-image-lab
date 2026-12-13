@@ -40,6 +40,24 @@ class DatabaseReadinessTests(unittest.TestCase):
         self.assertEqual(health["integrity"], "ok")
         self.assertEqual(health["missing_tables"], [])
 
+    def test_history_fails_closed_without_owner(self):
+        self.assertEqual(database.get_history(), [])
+
+    def test_delete_fails_closed_without_owner(self):
+        original = self.upload_dir / "unscoped_original.jpg"
+        enhanced = self.output_dir / "unscoped_result.jpg"
+        original.write_bytes(b"original")
+        enhanced.write_bytes(b"enhanced")
+        record_id = database.add_record(
+            "unscoped.jpg", "HD Enhancement", 1,
+            str(original), str(enhanced), owner="owner-a",
+        )
+
+        self.assertFalse(database.delete_record(record_id))
+        self.assertTrue(original.exists())
+        self.assertTrue(enhanced.exists())
+        self.assertEqual(len(database.get_history(owner="owner-a")), 1)
+
     def test_history_is_scoped_to_requested_owner(self):
         original = self.upload_dir / "one.jpg"
         enhanced = self.output_dir / "one.jpg"
