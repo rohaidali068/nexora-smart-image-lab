@@ -385,7 +385,11 @@ def apply_background_replace(
     else:
         bg = make_preset_background(w, h, bg_choice).astype(np.float32)
 
+    # Composite in-place to avoid several extra full-resolution RGB temporaries.
+    # The background buffer is local to this call, so it is safe to reuse.
     a = m[:, :, None]
-    out = fg_f * a + bg * (1.0 - a)
+    out = np.multiply(fg_f, a, dtype=np.float32)
+    np.multiply(bg, 1.0 - a, out=bg)
+    np.add(out, bg, out=out)
     gc.collect()
     return np.clip(out, 0, 255).astype(np.uint8)
