@@ -19,3 +19,14 @@ database_v3.py
 enhancement_engine_v3.py
 ml_engine_backup.py
 ml_engine_v3.py
+
+# Local databases and SQLite journal files
+*.db-wal
+*.db-shm
+*.db-journal
+
+# Local credentials and hosting secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
