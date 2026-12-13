@@ -165,6 +165,11 @@ def _get_session():
         return _sessions[path]
 
 
+def _normalize_segmentation_input(resized_rgb: np.ndarray) -> np.ndarray:
+    """Convert resized uint8 RGB pixels to float32 [0, 1] in one allocation."""
+    return np.divide(resized_rgb, 255.0, dtype=np.float32)
+
+
 def predict_subject_mask(rgb: np.ndarray, edge_feather: int = 3) -> np.ndarray:
     """
     Run U2-Net Portable ONNX segmentation on `rgb` (uint8, HxWx3) and return
@@ -176,7 +181,8 @@ def predict_subject_mask(rgb: np.ndarray, edge_feather: int = 3) -> np.ndarray:
     h, w = rgb.shape[:2]
     session = _get_session()
 
-    resized = cv2.resize(rgb, (320, 320), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    resized = cv2.resize(rgb, (320, 320), interpolation=cv2.INTER_AREA)
+    resized = _normalize_segmentation_input(resized)
     norm = (resized - _MEAN) / _STD
     tensor = np.transpose(norm, (2, 0, 1))[None, ...].astype(np.float32)
 
