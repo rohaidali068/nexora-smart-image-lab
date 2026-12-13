@@ -385,6 +385,7 @@ def _build_quality_profile(info: dict) -> dict:
     tonal = bool(data.get("low_contrast"))
     color = bool(data.get("dull") or data.get("cast"))
     portrait = bool(data.get("portrait"))
+    orientation = data.get("orientation", "square")
 
     issues = []
     operations = []
@@ -432,6 +433,7 @@ def _build_quality_profile(info: dict) -> dict:
         "issues": issues,
         "operations": operations,
         "processing_level": processing_level,
+        "content_type": "portrait" if portrait else ("landscape" if orientation == "landscape" else "general"),
         "needs_ai": needs_ai,
         "needs_denoise": needs_denoise,
         "needs_tone": needs_tone,
@@ -482,6 +484,11 @@ def analyze_image(img):
     face_ratio = max([fh / small.shape[0] for (_, _, _, fh) in faces], default=0.0)
     skin_ratio = float((_skin_mask(small) > 0.5).mean())
     portrait = bool(faces) or skin_ratio > 0.10
+    orientation = (
+        "landscape" if w > h * 1.08 else
+        "portrait" if h > w * 1.08 else
+        "square"
+    )
 
     blurry = sharp < 150
     very_blurry = sharp < 60
@@ -611,6 +618,7 @@ def analyze_image(img):
         "dull": dull,
         "cast": cast,
         "portrait": portrait,
+        "orientation": orientation,
     })
 
     return {
@@ -621,7 +629,7 @@ def analyze_image(img):
         "clip_hi": clip_hi, "clip_lo": clip_lo,
         "saturation": saturation, "cast_strength": cast_strength, "mono": mono,
         "faces": len(faces), "face_ratio": face_ratio,
-        "skin_ratio": skin_ratio, "portrait": portrait,
+        "skin_ratio": skin_ratio, "portrait": portrait, "orientation": orientation,
         "blurry": blurry, "noisy": noisy, "dark": dark, "bright": bright,
         "low_contrast": low_contrast, "blown": blown, "dull": dull,
         "cast": cast, "low_res": low_res,
@@ -800,12 +808,13 @@ def _professional_adaptive_strength(info, strength):
     profile = info.get("quality_profile") or {}
     issues = profile.get("issues", [])
     portrait = bool(info.get("portrait"))
+    orientation = info.get("orientation", "square")
     noisy = bool(info.get("noisy"))
     needs_detail = bool(info.get("blurry") or info.get("compressed") or info.get("low_res"))
 
-    # Avoid pushing clean photos unnecessarily; prioritize recovery when detail
-    # loss is measured, and remain more conservative on portraits/noisy images.
-    factor = 1.0 if needs_detail else 0.72
+    # Landscapes retain a little more texture enhancement; portraits and clean
+    # images use more conservative processing to avoid synthetic-looking detail.
+    factor = 1.0 if needs_detail else (0.82 if orientation == "landscape" else 0.72)
     if noisy:
         factor *= 0.82
     if portrait:
