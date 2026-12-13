@@ -1167,7 +1167,9 @@ def run_enhancement(
         is_smart_ai = (mode == config.SMART_MODE) and smart_ai_needed(info)
         is_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
 
-        want_gfp = False if is_fast else bool(ss.k_gfpgan)
+        # Professional Enhancement never runs face reconstruction; its Stage 1
+        # face-region protection is the identity-safety path for this mode.
+        want_gfp = False if (is_fast or is_professional) else bool(ss.k_gfpgan)
         use_gfp = want_gfp and face_model_ready(ss.k_face_model)
 
         # Smart Auto and Portrait modes invoke AI only when analysis finds a
@@ -1244,6 +1246,9 @@ def run_enhancement(
                     fidelity=cf_fid,
                     deblur=use_deblur,
                     progress=_prog,
+                    face_protection_blend=(
+                        0.38 if is_professional and info.get("portrait") else None
+                    ),
                 )
                 ai_meta_box["meta"] = meta
                 return out_bgr
@@ -1259,12 +1264,12 @@ def run_enhancement(
             mode=mode,
             strength=ss.k_strength,
             scale=eff_scale,
-            face_fix=False if is_fast else ss.k_face,
+            face_fix=False if (is_fast or is_professional) else ss.k_face,
             highlights=ss.k_hl,
             vividness=ss.k_viv,
             clarity=ss.k_clar,
-            face_glow=0 if is_fast else (info["recommended"].get("face_glow", 45) if ss.k_face else 0),
-            face_light=0 if is_fast else (ss.k_face_light if ss.k_face else 0),
+            face_glow=0 if (is_fast or is_professional) else (info["recommended"].get("face_glow", 45) if ss.k_face else 0),
+            face_light=0 if (is_fast or is_professional) else (ss.k_face_light if ss.k_face else 0),
             info=info,
             upscaler=upscaler,
         )
