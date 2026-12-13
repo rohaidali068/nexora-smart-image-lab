@@ -366,10 +366,30 @@ def _compression_artifacts(gray):
 
 
 def smart_ai_needed(info: dict) -> bool:
-    """True when analysis indicates genuine AI super-resolution/restoration is warranted."""
+    """Run AI in automatic modes only for clearly severe restoration needs.
+
+    Mild softness, ordinary phone-photo resolution, or light JPEG blocking can
+    be handled by the faster OpenCV enhancement path. Explicit AI modes remain
+    available to users who want AI processing regardless of this auto decision.
+    """
     if not info:
         return False
-    return bool(info.get("blurry") or info.get("low_res") or info.get("compressed"))
+
+    sharpness = float(info.get("sharp", 999.0) or 999.0)
+    megapixels = float(info.get("mp", 999.0) or 999.0)
+    compression = float(info.get("compression", 0.0) or 0.0)
+
+    very_blurry = sharpness < 60.0
+    severely_soft = bool(info.get("blurry")) and sharpness < 90.0
+    very_low_resolution = bool(info.get("low_res")) and megapixels <= 0.75
+    heavy_compression = bool(info.get("compressed")) and compression >= 1.40
+
+    return bool(
+        very_blurry
+        or severely_soft
+        or very_low_resolution
+        or heavy_compression
+    )
 
 
 def _build_quality_profile(info: dict) -> dict:
