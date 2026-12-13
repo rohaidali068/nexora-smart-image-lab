@@ -47,7 +47,7 @@ class HighResolutionOutputTests(unittest.TestCase):
         self.assertEqual(metadata["output_size"], (24, 16))
         self.assertEqual(metadata["effective_scale"], 2.0)
         self.assertFalse(metadata["output_capped"])
-        self.assertAlmostEqual(metadata["output_megapixels"], 0.0)
+        self.assertAlmostEqual(metadata["output_megapixels"], 0.0004)
         self.assertEqual(metadata["output_bytes"], output.nbytes)
 
 
