@@ -791,6 +791,7 @@ def _run_tiled(
             y1, x1 = min(h, y + tile + pad), min(w, x + tile + pad)
             piece = np.ascontiguousarray(img[y0:y1, x0:x1])
             up = None
+            core = None
             try:
                 up = _run_tile(session, piece)
                 cy, cx = (y - y0) * SCALE, (x - x0) * SCALE
@@ -810,7 +811,9 @@ def _run_tiled(
                     core = cv2.resize(core, (dx1 - dx0, dy1 - dy0), interpolation=interpolation)
                 out[dy0:dy1, dx0:dx1] = core
             finally:
-                del piece
+                # Drop tile views before the next inference so the previous
+                # model output buffer cannot linger through the next tile.
+                del piece, core
                 if up is not None:
                     del up
 
