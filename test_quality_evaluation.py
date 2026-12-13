@@ -24,6 +24,9 @@ class ProfessionalQualityEvaluationTests(unittest.TestCase):
         self.assertEqual(set(result["before"]), {"sharpness", "noise", "edge_detail"})
         self.assertEqual(set(result["after"]), {"sharpness", "noise", "edge_detail"})
         self.assertEqual(set(result["delta"]), {"sharpness", "noise", "edge_detail"})
+        self.assertEqual(len(result["signals"]), 3)
+        self.assertTrue(result["assessment"])
+        self.assertIn("oversharpening", result["note"])
         self.assertTrue(np.isfinite(list(result["after"].values())).all())
 
     def test_same_size_images_are_not_resized(self):
@@ -39,6 +42,36 @@ class ProfessionalQualityEvaluationTests(unittest.TestCase):
         self.assertEqual(result["delta"]["sharpness"], 0.0)
         self.assertEqual(result["delta"]["noise"], 0.0)
         self.assertEqual(result["delta"]["edge_detail"], 0.0)
+        self.assertEqual(
+            result["assessment"],
+            "No substantial change was detected in these indicators.",
+        )
+
+    def test_noise_reduction_is_interpreted_as_improvement(self):
+        image = Image.fromarray(
+            np.full((40, 52, 3), 120, dtype=np.uint8),
+            mode="RGB",
+        )
+        from unittest.mock import patch
+
+        with patch("enhancement_engine._noise_sigma", side_effect=[5.0, 1.0]):
+            result = compare_image_quality(image, image.copy())
+
+        self.assertIn("Noise estimate: improved", result["signals"])
+        self.assertEqual(result["assessment"], "Measured indicators improved overall.")
+
+    def test_noise_increase_is_flagged_as_a_risk(self):
+        image = Image.fromarray(
+            np.full((40, 52, 3), 120, dtype=np.uint8),
+            mode="RGB",
+        )
+        from unittest.mock import patch
+
+        with patch("enhancement_engine._noise_sigma", side_effect=[1.0, 5.0]):
+            result = compare_image_quality(image, image.copy())
+
+        self.assertIn("Noise estimate: increased risk / declined", result["signals"])
+        self.assertIn("declined", result["assessment"])
 
     def test_quality_comparison_does_not_modify_input_arrays(self):
         before = np.full((24, 30, 3), 80, dtype=np.uint8)
