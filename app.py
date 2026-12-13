@@ -686,13 +686,23 @@ def analysis_card_html(info):
         f'<li><span class="nx-ico">{ic}</span><div><b>{title}</b><br><small>{text}</small></div></li>'
         for ic, title, text in info["suggestions"]
     )
+    profile = info.get("quality_profile", {})
+    operations = profile.get("operations", [])
+    plan_items = "".join(f"<li>{item}</li>" for item in operations)
+    plan_html = (
+        '<div style="margin-top:.85rem;padding:.75rem .9rem;border:1px solid rgba(145,175,220,.2);border-radius:12px">'
+        f'<b>🧭 Recommended processing plan · {profile.get("processing_level", "Balanced")}</b>'
+        f'<ul style="margin:.45rem 0 .35rem 1.1rem">{plan_items}</ul>'
+        f'<small style="color:#9db4de">{profile.get("summary", "Target corrections to the measured image issues.")}</small>'
+        '</div>'
+    ) if profile else ""
     return (
         '<div class="nx-card"><div class="nx-top">'
         f'<div class="nx-score" style="background:{ring}"><div class="nx-score-in"><b>{score}</b><small>/ 100</small></div></div>'
         '<div><h3>🔬 AI Smart Image Analysis</h3>'
         '<span style="color:#9db4de;font-size:.86rem">Measured metrics & recommended operations</span></div></div>'
         f'<div style="margin-top:.7rem">{chips}</div>'
-        f'<ul class="nx-sug">{sug}</ul></div>'
+        f'<ul class="nx-sug">{sug}</ul>{plan_html}</div>'
     )
 
 
