@@ -501,18 +501,57 @@ def compare_image_quality(before, after):
 
     before_metrics = measure(before_bgr)
     after_metrics = measure(after_bgr)
+    delta = {
+        key: round(after_metrics[key] - before_metrics[key], 3)
+        for key in before_metrics
+    }
+
+    # Translate raw metric changes into cautious, human-readable signals.
+    # Sharpness/edge increases can also come from oversharpening, so this is
+    # diagnostic guidance rather than a perceptual quality score.
+    signals = []
+    positive = 0
+    negative = 0
+    for key, label in (
+        ("sharpness", "Sharpness"),
+        ("edge_detail", "Edge detail"),
+        ("noise", "Noise estimate"),
+    ):
+        baseline = abs(float(before_metrics[key]))
+        threshold = max(0.5 if key != "sharpness" else 1.0, baseline * 0.05)
+        change = delta[key]
+        improved = change < -threshold if key == "noise" else change > threshold
+        declined = change > threshold if key == "noise" else change < -threshold
+        if improved:
+            positive += 1
+            signals.append(f"{label}: improved")
+        elif declined:
+            negative += 1
+            signals.append(f"{label}: increased risk / declined")
+        else:
+            signals.append(f"{label}: no substantial change")
+
+    if positive and not negative:
+        assessment = "Measured indicators improved overall."
+    elif negative and not positive:
+        assessment = "One or more measured indicators declined; inspect the image before keeping this result."
+    elif positive and negative:
+        assessment = "Mixed result: some indicators improved while others declined."
+    else:
+        assessment = "No substantial change was detected in these indicators."
+
     return {
         "comparison_size": (width, height),
         "enhanced_resized_for_comparison": bool(resized),
         "before": before_metrics,
         "after": after_metrics,
-        "delta": {
-            key: round(after_metrics[key] - before_metrics[key], 3)
-            for key in before_metrics
-        },
+        "delta": delta,
+        "signals": signals,
+        "assessment": assessment,
         "note": (
             "Measurements use the original image dimensions. They are useful diagnostics, "
-            "not a guarantee of perceived quality or facial-identity preservation."
+            "not a guarantee of perceived quality or facial-identity preservation. "
+            "Higher sharpness or edge detail can also reflect oversharpening."
         ),
     }
 
