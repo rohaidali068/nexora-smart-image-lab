@@ -10,9 +10,28 @@ from pathlib import Path
 import config
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """SQLite connection that also closes when used as a context manager.
+
+    sqlite3.Connection.__exit__ commits or rolls back, but does not close the
+    connection. Closing here prevents file locks from surviving a with-block,
+    especially on Windows where open database files cannot be removed.
+    """
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            return super().__exit__(exc_type, exc_value, traceback)
+        finally:
+            self.close()
+
+
 def get_connection():
-    """Open a SQLite connection with dictionary-like Row access."""
-    conn = sqlite3.connect(config.DB_PATH, check_same_thread=False)
+    """Open a SQLite connection with Row access and deterministic cleanup."""
+    conn = sqlite3.connect(
+        config.DB_PATH,
+        check_same_thread=False,
+        factory=_ClosingConnection,
+    )
     conn.row_factory = sqlite3.Row
     return conn
 
