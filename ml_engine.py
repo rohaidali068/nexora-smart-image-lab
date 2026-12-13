@@ -1238,16 +1238,27 @@ def ml_upscale_detailed(
     if face_restore:
         if face_model_ready(face_model):
             pre_face = out
-            out, faces_detected, faces_restored = _restore_faces_stage2(
-                out,
-                face_model=face_model,
-                blend_strength=face_strength,
-                fidelity=fidelity,
-            )
-            if faces_restored > 0:
-                face_diff = float(np.mean(cv2.absdiff(out, pre_face)))
-            elif faces_detected == 0:
-                face_note = "No clear face detected for Stage 2 face restoration; Stage 1 Real-ESRGAN applied."
+            try:
+                out, faces_detected, faces_restored = _restore_faces_stage2(
+                    out,
+                    face_model=face_model,
+                    blend_strength=face_strength,
+                    fidelity=fidelity,
+                )
+                if faces_restored > 0:
+                    face_diff = float(np.mean(cv2.absdiff(out, pre_face)))
+                elif faces_detected == 0:
+                    face_note = "No clear face detected for Stage 2 face restoration; Stage 1 Real-ESRGAN applied."
+            except Exception as exc:
+                # Face restoration is optional. Keep the completed Stage 1
+                # result if the separate face model or its inference fails.
+                out = pre_face
+                faces_detected = 0
+                faces_restored = 0
+                face_note = (
+                    "Optional Stage 2 face restoration failed; Stage 1 output was retained. "
+                    f"Details: {exc}"
+                )
         else:
             fname = CODEFORMER_MODEL["file"] if "CodeFormer" in (face_model or "") else GFPGAN_MODEL["file"]
             face_note = f"Face restoration model ({fname}) is not installed in models/; Stage 1 completed without Stage 2."
