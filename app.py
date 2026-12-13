@@ -926,35 +926,16 @@ input[type=range] { flex: 1; min-width: 120px; accent-color: #38bdf8; }
 """
 
 
-def _viewer_preview(img: Image.Image, max_side: int = 1600) -> Image.Image:
-    """Return a bounded viewer image without first copying the full-resolution source."""
-    width, height = img.size
-    longest = max(width, height)
-    if longest <= max_side:
-        return img
-
-    ratio = max_side / float(longest)
-    target = (
-        max(1, int(round(width * ratio))),
-        max(1, int(round(height * ratio))),
-    )
-    return img.resize(target, Image.Resampling.LANCZOS)
-
-
 def build_viewer(before: Image.Image, after: Image.Image):
     aw, ah = after.size
-    # Resize directly to the bounded preview dimensions. Avoid full-resolution
-    # .copy() allocations: the original and enhanced images remain untouched.
-    a = _viewer_preview(after)
-    b = before if before.size == a.size else before.resize(
-        a.size, Image.Resampling.LANCZOS
-    )
-
+    # Embed the actual full-resolution images. A 1600px preview looks acceptable
+    # when fitted to the page, but becomes visibly soft when the viewer is zoomed.
+    # Keep the original dimensions so browser zoom reveals the real output pixels.
     max_w = int(min(1100, max(420, 740.0 * aw / max(1, ah))))
     html = (
         VIEWER_TEMPLATE
-        .replace("__AFTER__", to_data_uri(a, "JPEG", 90))
-        .replace("__BEFORE__", to_data_uri(b, "JPEG", 88))
+        .replace("__AFTER__", to_data_uri(after, "JPEG", 95))
+        .replace("__BEFORE__", to_data_uri(before, "JPEG", 93))
         .replace("__AW__", str(aw))
         .replace("__AH__", str(ah))
         .replace("__MAXW__", str(max_w))
