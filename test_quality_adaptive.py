@@ -6,6 +6,7 @@ from unittest.mock import patch
 import numpy as np
 
 from enhancement_engine import (
+    _build_quality_profile,
     _professional_adaptive_strength,
     _professional_color_detail,
 )
@@ -69,6 +70,19 @@ class ProfessionalAdaptiveProcessingTests(unittest.TestCase):
         self.assertEqual(result.shape, image.shape)
         self.assertEqual(result.dtype, np.uint8)
         np.testing.assert_array_equal(image, np.full_like(image, 128))
+
+
+class AdaptiveQualityProfileTests(unittest.TestCase):
+    def test_archival_candidate_is_described_as_a_hint_not_a_fact(self):
+        profile = _build_quality_profile({
+            "archival_candidate": True,
+            "compressed": True,
+        })
+        self.assertEqual(profile["content_type"], "archival_candidate")
+        self.assertIn(
+            "Apply gentle monochrome/archival-style tonal cleanup",
+            profile["operations"],
+        )
 
 
 class ProfessionalFaceProtectionTests(unittest.TestCase):
