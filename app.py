@@ -1001,18 +1001,19 @@ with st.sidebar:
         help="2x Upscaling is fast on CPU. Choose 4K Export for up to 3840px output.",
     )
     fast_selected = st.session_state.k_mode == "Fast Enhancement"
+    professional_selected = st.session_state.k_mode == config.PROFESSIONAL_MODE
     st.toggle(
         "Optional face retouching",
         key="k_face",
-        disabled=fast_selected,
-        help="OFF by default. When enabled, local skin smoothing and sharpening can change facial texture. Keep OFF for strict face preservation.",
+        disabled=fast_selected or professional_selected,
+        help="OFF by default. When enabled, local skin smoothing and sharpening can change facial texture. Professional Enhancement uses its own conservative face protection.",
     )
     st.slider(
         "Optional face lighting adjustment",
         0,
         100,
         key="k_face_light",
-        disabled=(not st.session_state.k_face) or fast_selected,
+        disabled=(not st.session_state.k_face) or fast_selected or professional_selected,
         help="Changes facial-region brightness. Keep at 0 for strict preservation of the original face and skin tone.",
     )
 
@@ -1046,15 +1047,15 @@ with st.sidebar:
         disabled=(not AI_READY) or fast_selected,
         help="Enabled by default. Smart Auto and Portrait Enhancement skip AI on clean images; Ultra HD and Professional AI use it when enabled. Turn off for OpenCV-only processing.",
     )
-    st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected)
-    if st.session_state.k_mode == config.PROFESSIONAL_MODE:
+    st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected or professional_selected)
+    if professional_selected:
         st.caption("Professional Enhancement automatically uses the Best quality AI model. Other modes keep your selected AI model.")
 
     st.toggle(
         "AI Deblurring (NAFNet)",
         key="k_deblur",
-        disabled=(not AI_READY) or fast_selected,
-        help="For blurry photos, NEXORA automatically attempts NAFNet deblurring before Real-ESRGAN. Turn this on to request it even for softer images.",
+        disabled=(not AI_READY) or fast_selected or professional_selected,
+        help="For blurry photos, NEXORA automatically attempts NAFNet deblurring before Real-ESRGAN. Professional Enhancement uses its dedicated adaptive workflow without NAFNet.",
     )
     if st.session_state.k_deblur and AI_READY and not fast_selected and not deblur_ready():
         st.warning("NAFNet model (deblurring_nafnet_2025may.onnx, ~92 MB) is missing.")
@@ -1071,14 +1072,14 @@ with st.sidebar:
     st.toggle(
         "Optional Portrait GFPGAN / CodeFormer",
         key="k_gfpgan",
-        disabled=(not AI_READY) or fast_selected,
-        help="OFF by default to preserve your original facial identity. GFPGAN/CodeFormer can reconstruct facial details and may subtly change appearance.",
+        disabled=(not AI_READY) or fast_selected or professional_selected,
+        help="OFF by default to preserve your original facial identity. GFPGAN/CodeFormer can reconstruct facial details and may subtly change appearance. Professional Enhancement never runs Stage 2 face reconstruction.",
     )
     st.selectbox(
         "Face restoration model",
         FACE_MODELS,
         key="k_face_model",
-        disabled=(not st.session_state.k_gfpgan) or fast_selected,
+        disabled=(not st.session_state.k_gfpgan) or fast_selected or professional_selected,
     )
     st.slider(
         "Face Restoration Strength",
@@ -1094,7 +1095,7 @@ with st.sidebar:
             20,
             100,
             key="k_codeformer_fidelity",
-            disabled=(not st.session_state.k_gfpgan) or fast_selected,
+            disabled=(not st.session_state.k_gfpgan) or fast_selected or professional_selected,
             help="Higher fidelity may reduce reconstruction, but cannot guarantee identity preservation. Any face reconstruction can change appearance.",
         )
 
