@@ -372,6 +372,82 @@ def smart_ai_needed(info: dict) -> bool:
     return bool(info.get("blurry") or info.get("low_res") or info.get("compressed"))
 
 
+def _build_quality_profile(info: dict) -> dict:
+    """Convert measured image signals into a conservative, actionable processing plan."""
+    data = info or {}
+    blurry = bool(data.get("blurry"))
+    very_blurry = bool(data.get("very_blurry"))
+    noisy = bool(data.get("noisy"))
+    compressed = bool(data.get("compressed"))
+    heavy_compressed = bool(data.get("heavy_compressed"))
+    low_res = bool(data.get("low_res"))
+    lighting = bool(data.get("dark") or data.get("bright"))
+    tonal = bool(data.get("low_contrast"))
+    color = bool(data.get("dull") or data.get("cast"))
+    portrait = bool(data.get("portrait"))
+
+    issues = []
+    operations = []
+    if blurry:
+        issues.append("blur")
+        operations.append("Restore fine detail")
+    if noisy:
+        issues.append("noise")
+        operations.append("Reduce image noise")
+    if compressed:
+        issues.append("compression")
+        operations.append("Reduce compression artifacts")
+    if lighting:
+        issues.append("lighting")
+        operations.append("Balance exposure and shadows")
+    if tonal:
+        issues.append("low contrast")
+        operations.append("Improve tonal contrast")
+    if color:
+        issues.append("colour")
+        operations.append("Correct colour balance")
+    if low_res:
+        issues.append("low resolution")
+        operations.append("Upscale for larger viewing")
+    if portrait:
+        operations.append("Use conservative face-detail protection")
+
+    needs_ai = bool(blurry or compressed or low_res)
+    needs_denoise = noisy
+    needs_tone = bool(lighting or tonal)
+    needs_color = color
+    major_issues = sum((blurry, noisy, compressed, low_res, lighting, tonal, color))
+
+    if very_blurry or heavy_compressed or major_issues >= 3:
+        processing_level = "Intensive"
+    elif major_issues:
+        processing_level = "Balanced"
+    else:
+        processing_level = "Light"
+
+    if not operations:
+        operations.append("No major correction needed; use light enhancement only")
+
+    return {
+        "issues": issues,
+        "operations": operations,
+        "processing_level": processing_level,
+        "needs_ai": needs_ai,
+        "needs_denoise": needs_denoise,
+        "needs_tone": needs_tone,
+        "needs_color": needs_color,
+        "needs_upscale": low_res,
+        "avoid_overprocessing": major_issues == 0,
+        "summary": (
+            "AI restoration is justified by the measured image issues."
+            if needs_ai else
+            "A lighter workflow is sufficient; avoid unnecessary AI processing."
+            if major_issues <= 1 else
+            "Use targeted corrections and avoid applying unrelated effects."
+        ),
+    }
+
+
 def analyze_image(img):
     bgr = _pil_to_cv(img)
     h, w = bgr.shape[:2]
@@ -522,6 +598,21 @@ def analyze_image(img):
         "use_ai": bool(very_blurry or blurry or compressed or low_res),
     }
 
+    quality_profile = _build_quality_profile({
+        "blurry": blurry,
+        "very_blurry": very_blurry,
+        "noisy": noisy,
+        "compressed": compressed,
+        "heavy_compressed": heavy_compressed,
+        "low_res": low_res,
+        "dark": dark,
+        "bright": bright,
+        "low_contrast": low_contrast,
+        "dull": dull,
+        "cast": cast,
+        "portrait": portrait,
+    })
+
     return {
         "width": w, "height": h, "mp": mp,
         "sharp": sharp, "blur_need": blur_need, "noise": noise,
@@ -536,6 +627,7 @@ def analyze_image(img):
         "cast": cast, "low_res": low_res,
         "score": score, "chips": chips, "suggestions": sug,
         "recommended": recommended,
+        "quality_profile": quality_profile,
     }
 
 
