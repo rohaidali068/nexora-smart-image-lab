@@ -52,6 +52,7 @@ STUDIO_AI_SCALES = [
 # Enhancement modes (preserved + new Remini/Wink-inspired modes)
 # ----------------------------------------------------------------------
 SMART_MODE = "Smart Auto (recommended)"
+PROFESSIONAL_MODE = "Professional Enhancement"
 
 MODES = {
     SMART_MODE: "Analyzes blur, noise, compression, lighting & faces to pick optimal fixes automatically.",
@@ -59,6 +60,7 @@ MODES = {
     "HD Enhancement": "Balanced multi-stage restoration, edge clarity, and clean 2x/HD detail.",
     "Ultra HD Enhancement": "Deep texture recovery with Real-ESRGAN AI super-resolution and micro-detail.",
     "Professional AI Restoration": "Full AI pipeline: NAFNet deblurring (when available) + Real-ESRGAN + polish.",
+    "Professional Enhancement": "Dedicated Remini-inspired AI enhancement with natural detail, clarity, colour and high-resolution output.",
     "Portrait Enhancement": "Improves portrait clarity with optional face retouching OFF by default; AI upscaling may still alter fine details.",
     "Old Photo Restoration": "Reduces scratches, noise, fading, and color casts in aged photographs.",
 }
