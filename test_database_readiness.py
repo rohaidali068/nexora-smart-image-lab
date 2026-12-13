@@ -101,6 +101,21 @@ class DatabaseReadinessTests(unittest.TestCase):
         self.assertTrue(outside.exists())
         self.assertEqual(outside.read_text(encoding="utf-8"), "keep me")
 
+    def test_delete_record_removes_owned_history_and_managed_images(self):
+        original = self.upload_dir / "owned_original.jpg"
+        enhanced = self.output_dir / "owned_result.jpg"
+        original.write_bytes(b"original")
+        enhanced.write_bytes(b"enhanced")
+        record_id = database.add_record(
+            "owned.jpg", "HD Enhancement", 1,
+            str(original), str(enhanced), owner="owner-a",
+        )
+
+        self.assertTrue(database.delete_record(record_id, owner="owner-a"))
+        self.assertFalse(original.exists())
+        self.assertFalse(enhanced.exists())
+        self.assertEqual(database.get_history(owner="owner-a"), [])
+
     def test_delete_record_checks_owner_before_removing_files(self):
         original = self.upload_dir / "private_original.jpg"
         enhanced = self.output_dir / "private_result.jpg"
