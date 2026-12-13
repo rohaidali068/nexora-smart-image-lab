@@ -1126,6 +1126,7 @@ def ml_upscale_detailed(
     deblur=False,
     progress=None,
     cancel_check=None,
+    face_protection_blend=None,
 ):
     """
     Stage 1: Optional NAFNet Deblur -> Real-ESRGAN Super-Resolution
@@ -1218,12 +1219,18 @@ def ml_upscale_detailed(
         face_protection_mask = None
         stage1_faces_detected = 0
 
+    effective_face_blend = (
+        FACE_PROTECTION_BLEND
+        if face_protection_blend is None
+        else float(np.clip(face_protection_blend, 0.0, blend_strength))
+    )
     out = np.ascontiguousarray(
         _blend_ai_with_source(
             ai,
             base,
             blend=blend_strength,
             face_mask=face_protection_mask,
+            face_blend=effective_face_blend,
         )
     )
     del face_protection_mask
@@ -1279,7 +1286,7 @@ def ml_upscale_detailed(
         "gfpgan_note": face_note,
         "ai_blend": round(blend_strength, 3),
         "stage1_faces_protected": stage1_faces_detected,
-        "stage1_face_blend": round(FACE_PROTECTION_BLEND, 3),
+        "stage1_face_blend": round(effective_face_blend, 3),
         "stage1_pixel_diff": round(stage1_diff, 2),
         "stage2_pixel_diff": round(face_diff, 2),
         "total_pixel_diff": round(total_diff, 2),
