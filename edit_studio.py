@@ -327,7 +327,13 @@ def apply_studio_pipeline(rgb_base: np.ndarray, params: dict, tag: str = "prev")
     cache = ss.setdefault("ps_cache", {})
     arr = apply_adjustments(rgb_base, params, cache=cache, cache_tag=tag)
 
-    if params.get("bg_blur_on") or params.get("bg_rem_on"):
+    # Do not run U2-Net when background blur is enabled at zero intensity.
+    # Background removal still requires segmentation regardless of blur settings.
+    needs_segmentation = bool(params.get("bg_rem_on")) or (
+        bool(params.get("bg_blur_on"))
+        and int(params.get("bg_blur_amount", 0)) > 0
+    )
+    if needs_segmentation:
         try:
             feather = (
                 int(params.get("bg_rem_feather", 3))
