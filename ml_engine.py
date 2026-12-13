@@ -1062,15 +1062,26 @@ def _build_face_protection_mask(source, output_size=None, detections=None):
         if width < 2 or height < 2:
             continue
 
+        # Clip detector boxes to the real source bounds before scaling. This
+        # prevents off-image detections from creating misleading protected
+        # regions and keeps the mask geometry stable at image edges.
+        x0 = max(0, min(src_w, x))
+        y0 = max(0, min(src_h, y))
+        x1 = max(0, min(src_w, x + width))
+        y1 = max(0, min(src_h, y + height))
+        clipped_w, clipped_h = x1 - x0, y1 - y0
+        if clipped_w < 2 or clipped_h < 2:
+            continue
+
         center = (
-            int(round((x + width * 0.5) * sx)),
-            int(round((y + height * 0.5) * sy)),
+            int(round((x0 + clipped_w * 0.5) * sx)),
+            int(round((y0 + clipped_h * 0.5) * sy)),
         )
-        # Expand beyond the detected face box to protect the jawline and nearby
+        # Expand beyond the clipped face box to protect the jawline and nearby
         # identity cues, while keeping the mask away from most surrounding detail.
         axes = (
-            max(1, int(round(width * sx * 0.72))),
-            max(1, int(round(height * sy * 0.78))),
+            max(1, int(round(clipped_w * sx * 0.72))),
+            max(1, int(round(clipped_h * sy * 0.78))),
         )
         cv2.ellipse(mask, center, axes, 0, 0, 360, 255, -1, lineType=cv2.LINE_AA)
         count += 1
@@ -1291,6 +1302,13 @@ def ml_upscale_detailed(
 
     total_diff = float(np.mean(cv2.absdiff(out, base)))
 
+    # Conservative estimate of simultaneously retained image buffers around
+    # the blend/finalization stage. This excludes ONNX session weights and
+    # model-internal activations, so it is not a total process-RAM measurement.
+    image_buffer_bytes_estimate = int(
+        ai.nbytes + base.nbytes + work.nbytes + out.nbytes
+    )
+
     del ai, base, work
     gc.collect()
 
@@ -1316,6 +1334,11 @@ def ml_upscale_detailed(
         "output_capped": bool(output_capped),
         "output_megapixels": round((out.shape[1] * out.shape[0]) / 1_000_000.0, 4),
         "output_bytes": int(out.nbytes),
+        "image_buffer_bytes_estimate": image_buffer_bytes_estimate,
+        "memory_estimate_note": (
+            "Image-buffer estimate only; excludes ONNX model weights, runtime "
+            "activations, Python objects, and Streamlit viewer copies."
+        ),
         "elapsed": time.time() - t0,
     }
     return out, meta
