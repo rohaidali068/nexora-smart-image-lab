@@ -1345,8 +1345,13 @@ def run_enhancement(
         # Professional Enhancement uses its dedicated higher-quality SR model.
         # Keep optional NAFNet deblurring off in this mode to avoid a separate
         # model's edge-tile failures; all other modes retain their existing logic.
+        # NAFNet is the most expensive optional stage. Run it when the user
+        # explicitly enables deblurring, or when measured sharpness shows
+        # severe blur; mild softness no longer triggers a second AI model.
+        # Professional Enhancement keeps its dedicated pipeline unchanged.
+        sharpness = float(info.get("sharp", 999.0) or 999.0)
         want_deblur = False if (is_fast or is_professional) else bool(
-            use_ai and (ss.k_deblur or info.get("blurry") or is_pro_ai)
+            use_ai and (ss.k_deblur or (is_pro_ai and sharpness < 90.0) or sharpness < 60.0)
         )
         deblur_download_note = None
         if want_deblur and not deblur_ready():
