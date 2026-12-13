@@ -684,6 +684,28 @@ def _adaptive_tile_size(img, preferred_tile):
     return preferred
 
 
+
+def _resolve_output_size(width, height, scale, max_side=None):
+    """Resolve a bounded, aspect-ratio-preserving output size for AI export."""
+    if isinstance(width, bool) or isinstance(height, bool) or int(width) != width or int(height) != height:
+        raise ValueError("Source dimensions must be positive integers.")
+    width, height = int(width), int(height)
+    if width < 1 or height < 1:
+        raise ValueError("Source dimensions must be positive integers.")
+    scale = float(scale)
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("Upscale factor must be a finite positive number.")
+    limit = int(max_side if max_side is not None else config.MAX_OUTPUT_SIDE)
+    if limit < 1:
+        raise ValueError("Maximum output side must be a positive integer.")
+    effective_scale = min(scale, limit / float(max(width, height)))
+    output = (
+        max(1, int(round(width * effective_scale))),
+        max(1, int(round(height * effective_scale))),
+    )
+    return output, effective_scale, effective_scale < scale - 1e-9
+
+
 def _run_tiled(
     session, img, tile, pad, progress=None, cancel_check=None, output_size=None
 ):
@@ -1143,13 +1165,10 @@ def ml_upscale_detailed(
     info = _info(model_name)
     h, w = bgr.shape[:2]
 
-    # Permit a bounded downscale for source images already larger than the
-    # configured output side, while keeping normal 1x/2x/4x choices intact.
-    max_allowed_scale = config.MAX_OUTPUT_SIDE / float(max(h, w))
-    eff_scale = min(scale, max_allowed_scale)
-    target = (
-        max(1, int(round(w * eff_scale))),
-        max(1, int(round(h * eff_scale))),
+    # Resolve 1x/2x/4x output once, preserving aspect ratio and enforcing
+    # the configured longest-side cap before allocating the output canvas.
+    target, eff_scale, output_capped = _resolve_output_size(
+        w, h, scale, max_side=config.MAX_OUTPUT_SIDE
     )
 
     work = bgr
@@ -1292,6 +1311,11 @@ def ml_upscale_detailed(
         "total_pixel_diff": round(total_diff, 2),
         "orig_size": (w, h),
         "output_size": (out.shape[1], out.shape[0]),
+        "requested_scale": scale,
+        "effective_scale": round(eff_scale, 4),
+        "output_capped": bool(output_capped),
+        "output_megapixels": round((out.shape[1] * out.shape[0]) / 1_000_000.0, 3),
+        "output_bytes": int(out.nbytes),
         "elapsed": time.time() - t0,
     }
     return out, meta
