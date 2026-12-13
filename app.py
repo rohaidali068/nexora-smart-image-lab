@@ -650,12 +650,17 @@ LOADING_TEMPLATE = """
 }
 @keyframes nxLMsg { 0% { opacity: 0; transform: translateY(8px); } 3%,14% { opacity: 1; transform: translateY(0); } 17%,100% { opacity: 0; transform: translateY(-6px); } }
 #nx-load .bar { height: 6px; border-radius: 99px; margin-top: 1.15rem; background: rgba(255,255,255,.12); overflow: hidden; }
+#nx-load .nx-percent { margin: .55rem auto 0; color: #e0f2fe; font-size: .82rem; font-weight: 700; letter-spacing: .04em; }
+#nx-load .nx-percent-track { height: 5px; max-width: 250px; margin: .35rem auto 0; border-radius: 99px; background: rgba(255,255,255,.13); overflow: hidden; }
+#nx-load .nx-percent-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg,#38bdf8,#a78bfa); transition: width .2s ease; }
 #nx-load .bar span { display: block; height: 100%; width: 42%; border-radius: 99px; background: linear-gradient(90deg, #38bdf8, #6a8bff, #a78bfa); animation: nxLBar 1.5s ease-in-out infinite; }
 @keyframes nxLBar { 0% { margin-left: -42%; } 100% { margin-left: 100%; } }
 </style>
 <div id="nx-load"><div class="box">
   <div class="brand">NEXORA SMART IMAGE LAB</div>
   <div class="spin"><div class="r"></div><div class="r r2"></div>__LOGO__</div>
+  <div class="nx-percent"><span>__PERCENT__%</span> complete</div>
+  <div class="nx-percent-track"><div class="nx-percent-fill" style="width:__PERCENT__%"></div></div>
   <h2>NEXORA IS WORKING ON YOUR IMAGE...</h2>
   <div class="msgs">
     <span style="animation-delay:0s">Analyzing your image...</span>
@@ -670,13 +675,17 @@ LOADING_TEMPLATE = """
 """
 
 
-def loading_html():
+def loading_html(percent: float = 3):
     logo = ""
     if logo_img is not None:
         small = logo_img.copy()
         small.thumbnail((180, 180), Image.LANCZOS)
         logo = f'<img src="{to_data_uri(small)}">'
-    return LOADING_TEMPLATE.replace("__LOGO__", logo)
+    pct = max(0, min(100, int(round(float(percent)))))
+    return (
+        LOADING_TEMPLATE.replace("__LOGO__", logo)
+        .replace("__PERCENT__", str(pct))
+    )
 
 
 def step_badge_html(text: str, pct: float = None):
@@ -1245,6 +1254,14 @@ st.markdown(hero_html(), unsafe_allow_html=True)
 overlay_slot = st.empty()
 step_slot = st.empty()
 
+
+def _set_processing_progress(value, text):
+    """Update the loading-screen percentage and the existing Streamlit progress."""
+    pct = max(0.0, min(1.0, float(value)))
+    overlay_slot.markdown(loading_html(pct * 100), unsafe_allow_html=True)
+    step_slot.progress(pct, text=text)
+
+
 tab_enhance, tab_studio, tab_about, tab_history = st.tabs(
     ["✨ Enhance", "🎨 Pro Studio", "ℹ️ About", "🕘 History"]
 )
@@ -1272,7 +1289,7 @@ def run_enhancement(
 ):
     ss = st.session_state
     overlay_slot.markdown(loading_html(), unsafe_allow_html=True)
-    step_slot.progress(0.03, text="Starting NEXORA image processing...")
+    _set_processing_progress(0.03, text="Starting NEXORA image processing...")
 
     try:
         mode = ss.k_mode
@@ -1304,7 +1321,7 @@ def run_enhancement(
         if ss.get("result") is not None and ss.get("proc_sig") == sig:
             return True, None
 
-        step_slot.progress(0.08, text="Analyzing and preparing your image...")
+        _set_processing_progress(0.08, text="Analyzing and preparing your image...")
 
         # A blurry image should receive deblurring before super-resolution.
         # NAFNet is downloaded only when needed; if unavailable, Real-ESRGAN and
@@ -1318,9 +1335,10 @@ def run_enhancement(
         deblur_download_note = None
         if want_deblur and not deblur_ready():
             try:
+                overlay_slot.markdown(loading_html(8), unsafe_allow_html=True)
                 step_slot.markdown(step_badge_html("Preparing NAFNet AI deblurring model..."), unsafe_allow_html=True)
                 download_deblur_model(
-                    progress=lambda frac: step_slot.progress(
+                    progress=lambda frac: _set_processing_progress(
                         0.08 + 0.16 * max(0.0, min(1.0, float(frac))),
                         text=f"Downloading NAFNet model... {int(float(frac) * 100)}%",
                     )
@@ -1343,14 +1361,14 @@ def run_enhancement(
             gfp_str = float(ss.k_gfpgan_strength) / 100.0
             cf_fid = float(ss.k_codeformer_fidelity) / 100.0
             f_model = ss.k_face_model
-            step_slot.progress(0.20, text=f"Loading AI model: {model}...")
+            _set_processing_progress(0.20, text=f"Loading AI model: {model}...")
 
             def _prog(frac, done, total):
                 stage_txt = f"AI enhancement: tile {done}/{total}"
                 if use_gfp and frac >= 0.99:
                     stage_txt = f"Stage 2: Restoring faces ({f_model})..."
                 overall = 0.26 + 0.60 * max(0.0, min(1.0, float(frac)))
-                step_slot.progress(overall, text=stage_txt)
+                _set_processing_progress(overall, text=stage_txt)
 
             def _run_ai(bgr, sc):
                 out_bgr, meta = ml_upscale_detailed(
@@ -1372,7 +1390,7 @@ def run_enhancement(
 
             upscaler = _run_ai
         else:
-            step_slot.progress(0.20, text=f"Applying {mode}...")
+            _set_processing_progress(0.20, text=f"Applying {mode}...")
 
         t0 = time.time()
         enhance_input = original if use_ai else processing_image
@@ -1404,14 +1422,14 @@ def run_enhancement(
         if (is_ultra or is_pro_ai or ss.k_ai) and not ml_available():
             missing_notes.append("ONNX Runtime is unavailable; used OpenCV engine instead.")
 
-        step_slot.progress(0.90, text="Checking enhanced image quality...")
+        _set_processing_progress(0.90, text="Checking enhanced image quality...")
         after_info = analyze_image(enhanced)
         quality_evaluation = (
             compare_image_quality(original, enhanced)
             if is_professional else None
         )
         viewer_html, viewer_h = build_viewer(original, enhanced)
-        step_slot.progress(0.97, text="Saving image and updating your history...")
+        _set_processing_progress(0.97, text="Saving image and updating your history...")
         save_result(name, original, enhanced, mode, eff_scale)
         ss.result = {
             "before": original,
