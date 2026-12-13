@@ -265,28 +265,31 @@ def _hex_to_rgb(hex_color: str):
 
 
 def make_preset_background(w: int, h: int, preset_name: str) -> np.ndarray:
-    """Generate clean studio gradient/bokeh backgrounds procedurally at (w, h)."""
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    yn = yy / max(1.0, float(h - 1))
-    xn = xx / max(1.0, float(w - 1))
-    dist = np.sqrt((xn - 0.5) ** 2 + (yn - 0.42) ** 2)
+    """Generate clean studio gradient/bokeh backgrounds without full coordinate grids."""
+    # One-dimensional coordinates broadcast across the image. This avoids
+    # allocating separate full-resolution X and Y coordinate arrays.
+    yn = np.arange(h, dtype=np.float32) / max(1.0, float(h - 1))
+    xn = np.arange(w, dtype=np.float32) / max(1.0, float(w - 1))
+    y = yn[:, None]
+    x = xn[None, :]
+    dist = np.sqrt((x - 0.5) ** 2 + (y - 0.42) ** 2)
 
     if preset_name == "Studio Blue-Purple Glow":
         top = np.array([15, 28, 72], np.float32)
         bot = np.array([42, 20, 82], np.float32)
-        bg = top * (1 - yn[:, :, None]) + bot * yn[:, :, None]
-        glow = np.exp(-((xn - 0.5) ** 2 + (yn - 0.35) ** 2) / 0.14)[:, :, None]
+        bg = top * (1 - y[:, :, None]) + bot * y[:, :, None]
+        glow = np.exp(-((x - 0.5) ** 2 + (y - 0.35) ** 2) / 0.14)[:, :, None]
         bg = bg + glow * np.array([45, 110, 210], np.float32)
     elif preset_name == "Soft Daylight Bokeh":
         c1 = np.array([196, 224, 248], np.float32)
         c2 = np.array([128, 174, 216], np.float32)
-        bg = c1 * (1 - yn[:, :, None]) + c2 * yn[:, :, None]
+        bg = c1 * (1 - y[:, :, None]) + c2 * y[:, :, None]
         glow = np.exp(-dist ** 2 / 0.25)[:, :, None]
         bg = bg + glow * np.array([35, 35, 28], np.float32)
     elif preset_name == "Warm Sunset Studio":
         c1 = np.array([252, 184, 128], np.float32)
         c2 = np.array([92, 46, 86], np.float32)
-        bg = c1 * (1 - yn[:, :, None]) + c2 * yn[:, :, None]
+        bg = c1 * (1 - y[:, :, None]) + c2 * y[:, :, None]
     else:
         center = np.array([48, 62, 92], np.float32)
         edge = np.array([10, 14, 26], np.float32)
