@@ -1557,8 +1557,8 @@ with tab_enhance:
                         st.rerun()
                     else:
                         st.error(_processing_error_message(err))
-        with st.expander("Technical details (for troubleshooting)"):
-            st.code(str(err)[:3000])
+                        with st.expander("Technical details (for troubleshooting)"):
+                            st.code(str(err)[:3000])
 
             res = st.session_state.result
             if res is not None:
