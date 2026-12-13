@@ -48,6 +48,7 @@ from segmentation_engine import (
     apply_background_replace,
     make_preset_background,
     _normalize_segmentation_input,
+    predict_subject_mask,
 )
 
 
@@ -63,6 +64,18 @@ class SegmentationInputNormalizationTests(unittest.TestCase):
         np.testing.assert_array_equal(actual, expected)
         self.assertGreaterEqual(float(actual.min()), 0.0)
         self.assertLessEqual(float(actual.max()), 1.0)
+
+    def test_segmentation_rejects_empty_rgb_before_loading_model(self):
+        with patch("segmentation_engine._get_session") as get_session:
+            with self.assertRaises(ValueError):
+                predict_subject_mask(np.empty((0, 8, 3), dtype=np.uint8))
+        get_session.assert_not_called()
+
+    def test_segmentation_rejects_non_uint8_rgb_before_loading_model(self):
+        with patch("segmentation_engine._get_session") as get_session:
+            with self.assertRaises(ValueError):
+                predict_subject_mask(np.zeros((8, 8, 3), dtype=np.float32))
+        get_session.assert_not_called()
 
 
 class BackgroundSubjectMemoryTests(unittest.TestCase):
@@ -516,6 +529,28 @@ class RestorationCleanupRegressionTests(unittest.TestCase):
         self.assertEqual(metadata["output_size"], (4, 4))
 
 
+    def test_optional_face_model_failure_keeps_stage_one_result(self):
+        source = np.full((8, 8, 3), 80, dtype=np.uint8)
+        restored = np.full_like(source, 120)
+
+        with patch("ml_engine._get_session", return_value=object()), patch(
+            "ml_engine._run_tiled", return_value=restored.copy()
+        ), patch(
+            "ml_engine._build_face_protection_mask", return_value=(None, 0)
+        ), patch(
+            "ml_engine.face_model_ready", return_value=True
+        ), patch(
+            "ml_engine._restore_faces_stage2", side_effect=RuntimeError("test face model failure")
+        ):
+            output, metadata = ml_upscale_detailed(
+                source, scale=1.0, face_restore=True
+            )
+
+        self.assertEqual(output.shape, source.shape)
+        self.assertEqual(output.dtype, np.uint8)
+        self.assertEqual(metadata["faces_restored"], 0)
+        self.assertIn("Stage 1 output was retained", metadata["gfpgan_note"])
+        self.assertIn("test face model failure", metadata["gfpgan_note"])
 
 
 class FaceRegionProtectionTests(unittest.TestCase):
@@ -559,6 +594,22 @@ class FaceRegionProtectionTests(unittest.TestCase):
         )
         self.assertGreater(int(result[0, 0, 0]), int(result[3, 3, 0]))
         self.assertAlmostEqual(int(result[3, 3, 0]), 155, delta=2)
+
+    def test_zero_ai_weight_preserves_protected_source_pixels(self):
+        ai = np.full((8, 8, 3), 220, dtype=np.uint8)
+        source = np.full((8, 8, 3), 70, dtype=np.uint8)
+        face_mask = np.zeros((8, 8), dtype=np.uint8)
+        face_mask[2:6, 2:6] = 255
+        ai_before, source_before = ai.copy(), source.copy()
+
+        result = _blend_ai_with_source(
+            ai, source, blend=0.90, face_mask=face_mask, face_blend=0.0
+        )
+
+        np.testing.assert_array_equal(result[3, 3], source[3, 3])
+        self.assertEqual(int(result[0, 0, 0]), 205)
+        np.testing.assert_array_equal(ai, ai_before)
+        np.testing.assert_array_equal(source, source_before)
 
     def test_invalid_face_mask_is_rejected(self):
         ai = np.full((8, 8, 3), 200, dtype=np.uint8)
