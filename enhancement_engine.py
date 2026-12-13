@@ -794,6 +794,27 @@ def _mode_pro_ai(img, s, info=None, ai_will_run=False):
     return img
 
 
+def _professional_adaptive_strength(info, strength):
+    """Scale Professional Enhancement strength to measured image needs and content."""
+    info = info or {}
+    profile = info.get("quality_profile") or {}
+    issues = profile.get("issues", [])
+    portrait = bool(info.get("portrait"))
+    noisy = bool(info.get("noisy"))
+    needs_detail = bool(info.get("blurry") or info.get("compressed") or info.get("low_res"))
+
+    # Avoid pushing clean photos unnecessarily; prioritize recovery when detail
+    # loss is measured, and remain more conservative on portraits/noisy images.
+    factor = 0.72 if not issues else 1.0
+    if noisy:
+        factor *= 0.82
+    if portrait:
+        factor *= 0.88
+    if needs_detail:
+        factor = max(factor, 0.88 if portrait else 1.0)
+    return float(np.clip(float(strength) * factor, 0.35, 1.0))
+
+
 def _mode_professional(img, s, info=None, ai_will_run=False):
     """Prepare a clean, natural input for the dedicated Professional Enhancement mode."""
     info = info or {}
@@ -803,31 +824,46 @@ def _mode_professional(img, s, info=None, ai_will_run=False):
         img = _auto_brightness(img, target=126)
         img = _shadows_highlights(img, 0.20, 0.08)
 
+    adaptive_s = _professional_adaptive_strength(info, s)
     if ai_will_run:
         # Let Real-ESRGAN recover detail; avoid aggressive pre-sharpening.
         return img
 
     # Honest OpenCV fallback when the AI runtime/model is unavailable.
     need = float(np.clip(info.get("blur_need", _blur_need_quick(img)), 0.0, 1.0))
-    img = _denoise(img, 0.20 + 0.14 * s)
-    img = _auto_contrast(img, strength=0.42)
-    img = _clahe(img, 0.78 + 0.58 * s)
-    return _unsharp(img, 0.38 + 0.34 * need + 0.12 * s, 1.1)
+    denoise_amount = 0.16 + 0.12 * adaptive_s
+    if info.get("noisy"):
+        denoise_amount += 0.10
+    img = _denoise(img, denoise_amount)
+    img = _auto_contrast(img, strength=0.38)
+    img = _clahe(img, 0.68 + 0.48 * adaptive_s)
+    sharpen = 0.26 + 0.26 * need + 0.08 * adaptive_s
+    if info.get("portrait"):
+        sharpen *= 0.68
+    return _unsharp(img, sharpen, 1.0)
 
 
 def _professional_color_detail(img, info, strength):
     """Professional post-AI finish with bounded detail and natural colour."""
     info = info or {}
     s = float(np.clip(strength, 0.0, 1.0))
+    adaptive_s = _professional_adaptive_strength(info, s)
     if info.get("low_contrast"):
-        img = _auto_contrast(img, strength=0.30)
-    img = _clahe(img, clip=0.52, grid=10)
-    img = _vibrance(img, 0.18 + 0.14 * s)
+        img = _auto_contrast(img, strength=0.26)
+    clahe_clip = 0.42 if info.get("portrait") or info.get("noisy") else 0.50
+    img = _clahe(img, clip=clahe_clip, grid=10)
+    img = _vibrance(img, 0.14 + 0.12 * adaptive_s)
     if info.get("dull"):
-        img = _saturation(img, 1.04 + 0.06 * s)
+        img = _saturation(img, 1.03 + 0.05 * adaptive_s)
     need = float(np.clip(info.get("blur_need", 0.35), 0.0, 1.0))
-    # Keep the final sharpening modest to limit halos and synthetic skin texture.
-    return _unsharp(img, 0.10 + 0.12 * need + 0.04 * s, 1.0)
+    # Portraits and noisy photos receive less final sharpening to reduce skin
+    # texture exaggeration, ringing and artificial edge halos.
+    detail = 0.08 + 0.10 * need + 0.025 * adaptive_s
+    if info.get("portrait"):
+        detail *= 0.58
+    if info.get("noisy"):
+        detail *= 0.78
+    return _unsharp(img, detail, 1.0)
 
 
 def _mode_ai_fallback(img, s, info, mode):
@@ -959,6 +995,8 @@ def enhance_image(
 ):
     mode = mode or config.SMART_MODE
     s = float(np.clip(strength, 0, 100)) / 100.0
+    if mode == config.PROFESSIONAL_MODE:
+        s = _professional_adaptive_strength(info, s)
     bgr = _pil_to_cv(img)
 
     if info is None:
