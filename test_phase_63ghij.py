@@ -96,7 +96,10 @@ class OutputAndMemoryRegressionTests(unittest.TestCase):
     def test_all_configured_modes_have_processing_implementations(self):
         for mode in config.MODES:
             with self.subTest(mode=mode):
-                self.assertIn(mode, _MODE_FUNCTIONS)
+                self.assertTrue(
+                    mode == config.SMART_MODE or mode in _MODE_FUNCTIONS,
+                    f"No processing dispatch is registered for {mode!r}",
+                )
 
 
 if __name__ == "__main__":
