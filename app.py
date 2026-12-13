@@ -737,11 +737,19 @@ def result_summary_html(res):
             if evaluation["enhanced_resized_for_comparison"]
             else "Both images were measured at the same dimensions."
         )
+        signal_rows = "".join(
+            f'<li>{signal}</li>' for signal in evaluation.get("signals", [])
+        )
+        assessment = evaluation.get(
+            "assessment", "Review the original and enhanced images side by side."
+        )
         professional_eval = (
             '<div style="margin-top:.75rem;padding:.7rem .85rem;border:1px solid rgba(145,175,220,.2);border-radius:12px">'
             '<b>Professional detail evaluation · same-resolution measurements</b>'
             + "".join(metric_rows)
-            + f'<small style="color:#9db4de">{resize_note} These metrics are diagnostic, not a guarantee of perceived quality.</small>'
+            + f'<p style="margin:.55rem 0 .25rem"><b>{assessment}</b></p>'
+            + f'<ul style="margin:.25rem 0 .45rem 1.1rem">{signal_rows}</ul>'
+            + f'<small style="color:#9db4de">{resize_note} These metrics are diagnostic, not a guarantee of perceived quality. Higher sharpness or edge detail can also reflect oversharpening.</small>'
             + '</div>'
         )
 
