@@ -62,6 +62,28 @@ class BackgroundSubjectMemoryTests(unittest.TestCase):
         self.assertEqual(alpha.dtype, np.float32)
         np.testing.assert_allclose(alpha, mask)
 
+    def test_default_transform_clips_float_mask_without_mutating_input(self):
+        image = np.full((3, 4, 3), 90, dtype=np.uint8)
+        mask = np.array(
+            [[-0.5, 0.0, 0.25, 0.5],
+             [0.75, 1.0, 1.25, 1.5],
+             [0.2, 0.4, 0.6, 0.8]],
+            dtype=np.float32,
+        )
+        original_mask = mask.copy()
+
+        foreground, alpha = _transform_subject(image, mask)
+
+        self.assertIs(foreground, image)
+        self.assertEqual(alpha.dtype, np.float32)
+        self.assertTrue(np.all(alpha >= 0.0))
+        self.assertTrue(np.all(alpha <= 1.0))
+        np.testing.assert_array_equal(
+            alpha,
+            np.clip(original_mask, 0.0, 1.0),
+        )
+        np.testing.assert_array_equal(mask, original_mask)
+
     def test_default_background_replacement_preserves_rgb_and_alpha(self):
         image = np.full((12, 16, 3), 120, dtype=np.uint8)
         mask = np.full((12, 16), 0.5, dtype=np.float32)
