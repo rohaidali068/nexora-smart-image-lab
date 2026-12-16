@@ -51,18 +51,15 @@ STUDIO_AI_SCALES = [
 # ----------------------------------------------------------------------
 # Enhancement modes (preserved + new Remini/Wink-inspired modes)
 # ----------------------------------------------------------------------
-SMART_MODE = "Smart Auto (recommended)"
-PROFESSIONAL_MODE = "Professional Enhancement"
+SMART_MODE = "Smart Enhancement"
+PROFESSIONAL_MODE = "Professional AI"
 
+# Keep exactly two primary enhancement modes in the main interface.
+# Legacy processing functions remain in the codebase for compatibility with
+# saved history and Pro Studio internals, but are not offered as main modes.
 MODES = {
-    SMART_MODE: "Analyzes blur, noise, compression, lighting & faces to pick optimal fixes automatically.",
-    "Fast Enhancement": "Quick crispness, lighting balance, and natural color clarity on CPU.",
-    "HD Enhancement": "Balanced multi-stage restoration, edge clarity, and clean 2x/HD detail.",
-    "Ultra HD Enhancement": "Deep texture recovery with Real-ESRGAN AI super-resolution and micro-detail.",
-    "Professional AI Restoration": "Full AI pipeline: NAFNet deblurring (when available) + Real-ESRGAN + polish.",
-    "Professional Enhancement": "Dedicated Remini-inspired AI enhancement with natural detail, clarity, colour and high-resolution output.",
-    "Portrait Enhancement": "Improves portrait clarity with optional face retouching OFF by default; AI upscaling may still alter fine details.",
-    "Old Photo Restoration": "Reduces scratches, noise, fading, and color casts in aged photographs.",
+    SMART_MODE: "Fast automatic correction for lighting, colour, noise and mild softness. Target: about 8 seconds.",
+    PROFESSIONAL_MODE: "Advanced AI restoration: NAFNet deblurring when blur is detected, followed by Real-ESRGAN super-resolution and natural finishing. Target: about 5 minutes depending on image size and CPU.",
 }
 
 # ----------------------------------------------------------------------
