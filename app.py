@@ -1098,7 +1098,7 @@ with st.sidebar:
     auth.account_activity_panel()
 
     st.header("⚙️ Enhancement Tools")
-    if st.button("✨ Professional Enhancement", key="sb_professional_enhancement", type="primary", use_container_width=True):
+    if st.button("✨ Professional AI", key="sb_professional_enhancement", type="primary", use_container_width=True):
         st.session_state.k_mode = config.PROFESSIONAL_MODE
         st.session_state.k_strength = 82
         st.session_state.k_size = "2x Upscaling"
@@ -1113,7 +1113,7 @@ with st.sidebar:
         st.session_state.result = None
         st.session_state.proc_sig = None
         st.rerun()
-    st.caption("One-click premium AI detail recovery and natural photo finishing.")
+    st.caption("Advanced AI deblurring, detail restoration and upscaling.")
     st.selectbox("Enhancement mode", list(config.MODES.keys()), key="k_mode")
     st.caption(config.MODES[st.session_state.k_mode])
 
@@ -1127,18 +1127,12 @@ with st.sidebar:
     fast_selected = st.session_state.k_mode == "Fast Enhancement"
     professional_selected = st.session_state.k_mode == config.PROFESSIONAL_MODE
     if professional_selected:
-        st.selectbox(
-            "Professional AI quality",
-            ["Best Quality", "Fast Professional"],
-            key="k_professional_quality",
-            help=(
-                "Best Quality uses RealESRGAN x4plus and takes longer. "
-                "Fast Professional uses the lightweight Real-ESRGAN model."
-            ),
-        )
+        # Professional AI always uses the higher-quality model. The lightweight
+        # profile remains available internally for diagnostics, not as a third UI choice.
+        st.session_state.k_professional_quality = "Best Quality"
         st.caption(
-            "Both profiles retain conservative face-region protection; "
-            "face reconstruction remains disabled."
+            "Uses Real-ESRGAN x4plus with conservative face-region protection. "
+            "NAFNet deblurring runs automatically when blur is detected."
         )
     st.toggle(
         "Optional face retouching",
@@ -1321,14 +1315,10 @@ def run_enhancement(
         want_gfp = False if (is_fast or is_professional) else bool(ss.k_gfpgan)
         use_gfp = want_gfp and face_model_ready(ss.k_face_model)
 
-        # Smart Auto and Portrait modes invoke AI only when analysis finds a
-        # genuine restoration need. Ultra HD / Professional AI remain explicit AI modes.
-        use_ai = False if is_fast else bool(
-            ss.k_ai and ml_available() and (
-                mode not in (config.SMART_MODE, "Portrait Enhancement")
-                or is_smart_ai or is_portrait_ai or want_gfp or ss.k_deblur
-            )
-        )
+        # Smart Enhancement is deliberately kept on the lightweight OpenCV
+        # path to meet its fast-response goal. Professional AI always invokes
+        # the neural restoration pipeline when ONNX Runtime is available.
+        use_ai = bool(is_professional and ml_available())
 
         # AI uses the EXIF-corrected original; non-AI processing keeps the
         # bounded working copy to protect CPU and memory on modest laptops.
@@ -1339,20 +1329,12 @@ def run_enhancement(
 
         _set_processing_progress(0.08, text="Analyzing and preparing your image...")
 
-        # A blurry image should receive deblurring before super-resolution.
-        # NAFNet is downloaded only when needed; if unavailable, Real-ESRGAN and
-        # the OpenCV fallback still complete the enhancement.
-        # Professional Enhancement uses its dedicated higher-quality SR model.
-        # Keep optional NAFNet deblurring off in this mode to avoid a separate
-        # model's edge-tile failures; all other modes retain their existing logic.
-        # NAFNet is the most expensive optional stage. Run it when the user
-        # explicitly enables deblurring, or when measured sharpness shows
-        # severe blur; mild softness no longer triggers a second AI model.
-        # Professional Enhancement keeps its dedicated pipeline unchanged.
+        # Professional AI runs NAFNet before super-resolution only when the
+        # analysis detects blur (or the measured sharpness is extremely low).
+        # Smart Enhancement skips neural models to preserve its fast workflow.
         sharpness = float(info.get("sharp", 999.0) or 999.0)
-        want_deblur = False if (is_fast or is_professional) else bool(
-            use_ai and (ss.k_deblur or (is_pro_ai and sharpness < 90.0) or sharpness < 60.0)
-        )
+        blur_detected = bool(info.get("blurry")) or sharpness < 60.0
+        want_deblur = bool(use_ai and is_professional and blur_detected)
         deblur_download_note = None
         if want_deblur and not deblur_ready():
             try:
@@ -1375,15 +1357,7 @@ def run_enhancement(
         upscaler = None
         if use_ai:
             if is_professional:
-                professional_fast = (
-                    ss.get("k_professional_quality", "Best Quality")
-                    == "Fast Professional"
-                )
-                model = (
-                    "Fast (recommended for laptops)"
-                    if professional_fast
-                    else "Best quality (very slow)"
-                )
+                model = "Best quality (very slow)"
                 if model not in AI_MODELS:
                     model = DEFAULT_MODEL
             else:
