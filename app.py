@@ -425,7 +425,7 @@ if not st.session_state.get("_face_safety_defaults_v1"):
     st.session_state.k_gfpgan = False
     st.session_state._face_safety_defaults_v1 = True
 
-if st.session_state.k_mode not in config.MODES:
+if st.session_state.k_mode not in config.MAIN_MODES:
     st.session_state.k_mode = config.SMART_MODE
 if st.session_state.k_size not in config.SIZE_OPTIONS:
     st.session_state.k_size = "2x Upscaling"
@@ -542,7 +542,7 @@ def apply_recommended():
     if not info:
         return
     rec = info["recommended"]
-    st.session_state.k_mode = rec["mode"] if rec["mode"] in config.MODES else config.SMART_MODE
+    st.session_state.k_mode = rec["mode"] if rec["mode"] in config.MAIN_MODES else config.SMART_MODE
     st.session_state.k_strength = rec["strength"]
     st.session_state.k_size = rec["size"] if rec["size"] in config.SIZE_OPTIONS else "2x Upscaling"
     # Recommendations must never silently enable face-altering operations.
@@ -1114,8 +1114,8 @@ with st.sidebar:
         st.session_state.proc_sig = None
         st.rerun()
     st.caption("Advanced AI deblurring, detail restoration and upscaling.")
-    st.selectbox("Enhancement mode", list(config.MODES.keys()), key="k_mode")
-    st.caption(config.MODES[st.session_state.k_mode])
+    st.selectbox("Enhancement mode", list(config.MAIN_MODES.keys()), key="k_mode")
+    st.caption(config.MAIN_MODES[st.session_state.k_mode])
 
     st.slider("Strength", 0, 100, key="k_strength")
     st.selectbox(
@@ -1176,7 +1176,7 @@ with st.sidebar:
     st.toggle(
         "Enable Real-ESRGAN AI",
         key="k_ai",
-        disabled=(not AI_READY) or fast_selected,
+        disabled=(not AI_READY) or fast_selected or professional_selected,
         help="Enabled by default. Smart Auto and Portrait Enhancement skip AI on clean images; Ultra HD and Professional AI use it when enabled. Turn off for OpenCV-only processing.",
     )
     st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected or professional_selected)
@@ -1574,13 +1574,9 @@ with tab_enhance:
             will_smart_ai = (mode == config.SMART_MODE) and smart_ai_needed(info)
             will_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
             will_want_gfp = False if is_fast else bool(st.session_state.k_gfpgan)
-            will_use_ai = False if is_fast else bool(
-                st.session_state.k_ai and ml_available() and (
-                    mode not in (config.SMART_MODE, "Portrait Enhancement")
-                    or will_smart_ai or will_portrait_ai
-                    or will_want_gfp or st.session_state.k_deblur
-                )
-            )
+            # Match the actual processing route: Smart Enhancement is fast
+            # OpenCV-only; Professional AI uses ONNX restoration whenever available.
+            will_use_ai = bool(mode == config.PROFESSIONAL_MODE and ml_available())
             display_scale = full_scale if will_use_ai else processing_scale
             display_w, display_h = (w, h) if will_use_ai else (process_w, process_h)
             out_w = int(round(display_w * display_scale))
