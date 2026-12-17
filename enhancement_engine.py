@@ -70,6 +70,41 @@ def _unsharp(img, amount, radius=1.2):
     return cv2.addWeighted(img, 1.0 + amount, blur, -amount, 0)
 
 
+def _restore_source_texture(source, enhanced, strength=0.30):
+    """Carry genuine fine texture from the full image into the AI result.
+
+    This is applied uniformly to the whole frame (not just detected faces).
+    The source high-frequency residual is resized to the AI output dimensions
+    and blended gently, helping retain background detail that super-resolution
+    models can smooth. Lower strength is used for noisy inputs by the caller.
+    """
+    amount = float(np.clip(strength, 0.0, 0.40))
+    if amount <= 0.0:
+        return enhanced
+    if (
+        not isinstance(source, np.ndarray)
+        or not isinstance(enhanced, np.ndarray)
+        or source.ndim != 3
+        or enhanced.ndim != 3
+        or source.shape[2] != 3
+        or enhanced.shape[2] != 3
+        or source.size == 0
+        or enhanced.size == 0
+    ):
+        return enhanced
+
+    src = source.astype(np.float32)
+    base = cv2.GaussianBlur(src, (0, 0), 1.0)
+    residual = src - base
+    out_h, out_w = enhanced.shape[:2]
+    if residual.shape[:2] != (out_h, out_w):
+        residual = cv2.resize(
+            residual, (out_w, out_h), interpolation=cv2.INTER_CUBIC
+        )
+    restored = enhanced.astype(np.float32) + amount * residual
+    return np.clip(restored, 0, 255).astype(np.uint8)
+
+
 def _clahe(img, clip=1.2, grid=8):
     if clip <= 0:
         return img
@@ -1182,10 +1217,23 @@ def enhance_image(
         bgr = _face_glow(bgr, face_glow / 100.0, faces)
 
     ai_used, ai_error = False, None
+    # Keep one bounded copy of the input for uniform source-texture recovery
+    # after Smart AI upscaling; this protects background detail as well as faces.
+    smart_texture_source = (
+        bgr.copy()
+        if mode == config.SMART_MODE and upscaler is not None
+        else None
+    )
     if not is_fast and upscaler is not None:
         try:
             bgr = upscaler(bgr, float(scale))
             ai_used = True
+            if mode == config.SMART_MODE and smart_texture_source is not None:
+                texture_strength = 0.20 if info.get("noisy") else 0.30
+                bgr = _restore_source_texture(
+                    smart_texture_source, bgr, strength=texture_strength
+                )
+            smart_texture_source = None
         except Exception as e:
             ai_error = str(e)
             # The AI path intentionally uses light pre-processing. If model
