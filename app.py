@@ -1308,7 +1308,9 @@ def run_enhancement(
         is_ultra = mode == "Ultra HD Enhancement"
         is_pro_ai = mode == "Professional AI Restoration"
         is_professional = mode == config.PROFESSIONAL_MODE
-        is_smart_ai = (mode == config.SMART_MODE) and smart_ai_needed(info)
+        # Smart Enhancement is intentionally CPU-only and predictable.
+        # Keep neural super-resolution in the separate Professional AI mode.
+        is_smart_ai = False
         is_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
 
         # Professional Enhancement never runs face reconstruction; its Stage 1
@@ -1323,7 +1325,6 @@ def run_enhancement(
             ml_available()
             and (
                 is_professional
-                or (is_smart_ai and ss.get("k_ai", True))
                 or ((is_ultra or is_pro_ai) and ss.get("k_ai", True))
             )
         )
@@ -1337,7 +1338,8 @@ def run_enhancement(
 
         # Professional AI runs NAFNet before super-resolution only when the
         # analysis detects blur (or the measured sharpness is extremely low).
-        # Smart Enhancement skips neural models to preserve its fast workflow.
+        # Smart Enhancement never loads neural models; it always runs the
+        # deterministic, lightweight CPU enhancement path.
         sharpness = float(info.get("sharp", 999.0) or 999.0)
         # Run the expensive NAFNet pass only for genuinely severe blur; moderate
         # softness is handled by the laptop-friendly Real-ESRGAN model.
@@ -1369,7 +1371,8 @@ def run_enhancement(
                 if model not in AI_MODELS:
                     model = DEFAULT_MODEL
             elif mode == config.SMART_MODE:
-                # Smart Enhancement automatically prefers the laptop-friendly model.
+                # Kept for compatibility with explicitly requested Smart AI callers;
+                # the main app routes Smart Enhancement through CPU-only processing.
                 model = DEFAULT_MODEL
             else:
                 model = ss.k_ai_model
@@ -1458,8 +1461,12 @@ def run_enhancement(
             "ai_meta": ai_meta_box.get("meta"),
             "ai_requested": use_ai,
             "ai_skipped_reason": (
-                "Image analysis found no blur, low-resolution, or compression issue requiring AI. "
-                "Smart Auto / Portrait used the lighter OpenCV workflow."
+                (
+                    "Smart Enhancement uses the fast CPU image-processing pipeline by design. "
+                    "Choose Professional AI when you need neural super-resolution."
+                    if mode == config.SMART_MODE else
+                    "Image analysis found no restoration issue requiring AI; the lighter OpenCV workflow was used."
+                )
                 if (ss.k_ai and ml_available() and mode in (config.SMART_MODE, "Portrait Enhancement")
                     and not (is_smart_ai or is_portrait_ai or want_gfp or ss.k_deblur)) else None
             ),
@@ -1586,17 +1593,15 @@ with tab_enhance:
             full_scale = target_scale(st.session_state.k_size, w, h)
             mode = st.session_state.k_mode
             is_fast = mode == "Fast Enhancement"
-            will_smart_ai = (mode == config.SMART_MODE) and smart_ai_needed(info)
+            will_smart_ai = False  # Smart Enhancement is CPU-only in the main app.
             will_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
             will_want_gfp = False if is_fast else bool(st.session_state.k_gfpgan)
-            # Smart Enhancement can use the lightweight AI model when analysis
-            # detects blur, low resolution or compression; Professional AI always
-            # uses the full AI route when ONNX Runtime is available.
+            # Smart Enhancement stays on the fast CPU pipeline; only dedicated
+            # AI modes load ONNX models and consume the extra CPU/RAM.
             will_use_ai = bool(
                 ml_available()
                 and (
                     mode == config.PROFESSIONAL_MODE
-                    or (will_smart_ai and st.session_state.get("k_ai", True))
                     or ((mode in ("Ultra HD Enhancement", "Professional AI Restoration"))
                         and st.session_state.get("k_ai", True))
                 )
