@@ -1131,6 +1131,64 @@ def _professional_color_detail(img, info, strength):
     return _unsharp(img, detail, 1.0)
 
 
+def _ultra_clarity_finish(img, info, strength):
+    """Natural high-clarity finish used only by Ultra Clarity after AI upscaling."""
+    info = info or {}
+    s = float(np.clip(strength, 0.0, 1.0))
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    median_luma = float(np.median(gray))
+    highlight_clip = float((gray >= 250).mean())
+
+    # Recover dim midtones while protecting already-bright or clipped areas.
+    if median_luma < 112.0 and highlight_clip < 0.025:
+        img = _auto_brightness(img, target=121 if median_luma < 88 else 118)
+        img = _shadows_highlights(img, shadow=0.24 + 0.08 * s, highlight=0.12)
+    elif median_luma > 166.0 or highlight_clip >= 0.025:
+        img = _shadows_highlights(img, shadow=0.10, highlight=0.24)
+
+    if info.get("low_contrast"):
+        img = _auto_contrast(img, strength=0.30)
+
+    # Mild local contrast; reduce it on faces and noisy images to avoid harsh pores.
+    local_contrast = 0.48 if (info.get("portrait") or info.get("noisy")) else 0.62
+    img = _clahe(img, clip=local_contrast, grid=10)
+
+    # Restore muted colours gently; do not oversaturate already vivid photos.
+    vibrance = 0.16 + 0.10 * s
+    if info.get("portrait"):
+        vibrance *= 0.88
+    img = _vibrance(img, vibrance)
+    if info.get("dull"):
+        img = _saturation(img, 1.035 + 0.045 * s)
+
+    # Threshold fine luminance residuals so sharpening emphasizes real edges
+    # rather than sensor grain. The whole frame is treated uniformly.
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    luminance = lab[:, :, 0].astype(np.float32)
+    base = cv2.GaussianBlur(luminance, (0, 0), 1.05)
+    residual = luminance - base
+    noise = float(np.clip(info.get("noise", 0.0) or 0.0, 0.0, 24.0))
+    threshold = max(1.0, noise * 0.38)
+    detail = np.sign(residual) * np.maximum(np.abs(residual) - threshold, 0.0)
+    amount = 0.78 + 0.34 * s
+    if info.get("portrait"):
+        amount *= 0.82
+    if info.get("noisy"):
+        amount *= 0.68
+    luminance = np.clip(
+        luminance + np.clip(detail, -13.0, 13.0) * amount,
+        0.0, 255.0,
+    )
+    lab[:, :, 0] = luminance.astype(np.uint8)
+    img = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+    # A restrained final edge pass avoids the halos produced by repeated strong unsharp masks.
+    final_sharp = 0.18 + 0.12 * s
+    if info.get("noisy"):
+        final_sharp *= 0.70
+    return _unsharp(img, final_sharp, 0.72)
+
+
 def _mode_ai_fallback(img, s, info, mode):
     """Apply natural local restoration when a requested AI model fails at runtime."""
     info = info or {}
@@ -1330,7 +1388,8 @@ def enhance_image(
             ai_used = True
             if mode in (config.SMART_MODE, config.ULTRA_CLARITY_MODE) and smart_texture_source is not None:
                 if mode == config.ULTRA_CLARITY_MODE:
-                    texture_strength = 0.38 if info.get("noisy") else 0.40
+                    # Restore genuine source texture without re-amplifying grain.
+                    texture_strength = 0.18 if info.get("noisy") else 0.30
                 else:
                     texture_strength = 0.20 if info.get("noisy") else 0.30
                 bgr = _restore_source_texture(
@@ -1370,13 +1429,10 @@ def enhance_image(
     # still synthesize or alter fine facial details; identity is not guaranteed.
     if ai_used:
         if mode == config.ULTRA_CLARITY_MODE:
-            # Professional colour/detail finish plus a stronger Ultra micro-detail pass.
-            need = float(np.clip(info.get("blur_need", 0.45), 0.0, 1.0))
-            bgr = _professional_color_detail(bgr, info, s)
-            bgr = _clahe(bgr, clip=0.78 + 0.34 * s, grid=10)
-            bgr = _unsharp(bgr, 0.88 + 0.62 * s + 0.28 * need, 1.05)
-            bgr = _unsharp(bgr, 0.28 + 0.28 * s, 0.52)
-            clarity = min(100.0, float(clarity) * 1.45)
+            # Dedicated Remini/Wink-inspired finish: balanced exposure, richer
+            # natural colour and thresholded full-frame detail recovery.
+            bgr = _ultra_clarity_finish(bgr, info, s)
+            clarity = min(100.0, float(clarity) * 1.25)
         elif mode == config.SMART_MODE:
             # Smart Enhancement finishing: gently open dark midtones, retain
             # highlight detail, and add restrained local contrast after AI.
