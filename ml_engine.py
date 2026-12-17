@@ -400,7 +400,9 @@ def _build_ort_session(model_path_str: str):
     opts.intra_op_num_threads = max(1, min(2, cpu_count))
     opts.inter_op_num_threads = 1
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    # Extended optimizations retain the important graph rewrites while avoiding
+    # the extra layout-optimization startup cost on low-memory CPU laptops.
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
     opts.enable_mem_pattern = True
     opts.enable_cpu_mem_arena = True
 
@@ -702,6 +704,13 @@ def _adaptive_tile_size(
             limit = 96
         else:
             limit = 128
+
+        # Tiny laptop-sized photos need only small per-tile tensors. A 128px
+        # tile cuts the number of ONNX calls substantially (e.g. about 110
+        # tiles down to 30 for a 586x673 source) without allocating a full
+        # image-sized tensor, even when Windows reports limited free RAM.
+        if megapixels <= 2.0:
+            limit = max(limit, 128)
         if megapixels >= 24:
             limit = min(limit, 64)
         return min(preferred, limit)
