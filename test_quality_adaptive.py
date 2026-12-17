@@ -314,3 +314,25 @@ class UltraClarityFinishTests(unittest.TestCase):
             float(np.std(portrait.astype(np.float32))),
             float(np.std(landscape.astype(np.float32))) + 0.5,
         )
+
+
+class UltraClaritySpeedTests(unittest.TestCase):
+    def test_ultra_tile_override_is_forwarded_to_ai_inference(self):
+        source = np.full((48, 64, 3), 120, dtype=np.uint8)
+        with patch("ml_engine._get_session", return_value=object()), patch(
+            "ml_engine._run_tiled", return_value=source.copy()
+        ) as run_tiled, patch(
+            "ml_engine._build_face_protection_mask", return_value=(None, 0)
+        ):
+            output, metadata = ml_upscale_detailed(
+                source, scale=1.0, tile_size=384
+            )
+
+        self.assertEqual(output.shape, source.shape)
+        self.assertEqual(run_tiled.call_args.args[2], 384)
+
+    def test_tile_override_rejects_unsafe_or_invalid_values(self):
+        source = np.full((24, 32, 3), 120, dtype=np.uint8)
+        with patch("ml_engine._get_session", return_value=object()):
+            with self.assertRaises(ValueError):
+                ml_upscale_detailed(source, scale=1.0, tile_size=32)
