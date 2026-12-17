@@ -1125,6 +1125,7 @@ with st.sidebar:
         help="2x Upscaling is fast on CPU. Choose 4K Export for up to 3840px output.",
     )
     fast_selected = st.session_state.k_mode == "Fast Enhancement"
+    smart_selected = st.session_state.k_mode == config.SMART_MODE
     professional_selected = st.session_state.k_mode == config.PROFESSIONAL_MODE
     if professional_selected:
         # Professional AI uses the laptop-optimized model and natural face protection.
@@ -1178,7 +1179,9 @@ with st.sidebar:
         disabled=(not AI_READY) or fast_selected or professional_selected,
         help="Smart Enhancement uses the fast AI model only when image analysis detects blur, low resolution or compression. Clean photos stay on the quick CPU pipeline. Turn off for OpenCV-only processing.",
     )
-    st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected or professional_selected)
+    st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected or smart_selected or professional_selected)
+    if smart_selected:
+        st.caption("Smart Enhancement automatically uses the fast laptop model only when image analysis finds detail loss.")
     if professional_selected:
         st.caption("Professional Enhancement automatically uses the Best quality AI model. Other modes keep your selected AI model.")
 
@@ -1320,7 +1323,7 @@ def run_enhancement(
 
         # Professional Enhancement never runs face reconstruction; its Stage 1
         # face-region protection is the identity-safety path for this mode.
-        want_gfp = False if (is_fast or is_professional) else bool(ss.k_gfpgan)
+        want_gfp = False if (is_fast or is_professional or mode == config.SMART_MODE) else bool(ss.k_gfpgan)
         use_gfp = want_gfp and face_model_ready(ss.k_face_model)
 
         # Smart Enhancement invokes AI selectively for genuine detail-loss
