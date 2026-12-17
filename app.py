@@ -391,6 +391,7 @@ if "initialized" not in st.session_state:
     st.session_state.source_key = None
     st.session_state.analysis = None
     st.session_state.proc_sig = None
+    st.session_state.comparison_result = None
 
 # Cached, bounded derivatives of the current upload. These avoid repeating
 # preview and processing resizes on every Streamlit rerun.
@@ -1467,6 +1468,53 @@ def run_enhancement(
         overlay_slot.empty()
 
 
+def run_three_way_comparison(processing_image, original, info, processing_scale, full_scale, name, source_key):
+    """Run both actual NEXORA modes sequentially and retain their outputs."""
+    ss = st.session_state
+    original_mode = ss.k_mode
+    outputs = {}
+    try:
+        for mode in (config.SMART_MODE, config.PROFESSIONAL_MODE):
+            ss.k_mode = mode
+            ss.result = None
+            ss.proc_sig = None
+            ok, error = run_enhancement(
+                processing_image, original, info,
+                processing_scale, full_scale, name, source_key
+            )
+            if not ok:
+                raise RuntimeError(f"{mode} failed: {error}")
+            result = ss.result
+            if result is None:
+                raise RuntimeError(f"{mode} completed without returning an image.")
+            outputs[mode] = {
+                "image": result["after"],
+                "seconds": result["secs"],
+                "ai_used": bool(result.get("report", {}).get("ai_used")),
+                "ai_meta": result.get("ai_meta"),
+                "missing_notes": list(result.get("missing_notes", [])),
+            }
+            ss.result = None
+            ss.proc_sig = None
+            gc.collect()
+        ss.comparison_result = {
+            "original": original,
+            "smart": outputs[config.SMART_MODE],
+            "professional": outputs[config.PROFESSIONAL_MODE],
+            "name": name,
+            "source_key": source_key,
+        }
+        return True, None
+    except Exception as exc:
+        ss.comparison_result = None
+        return False, str(exc)
+    finally:
+        ss.k_mode = original_mode
+        ss.result = None
+        ss.proc_sig = None
+        gc.collect()
+
+
 with tab_enhance:
     st.markdown(
         '<div class="nx-workflow">'
@@ -1489,6 +1537,7 @@ with tab_enhance:
         st.session_state.upload_processing = None
         st.session_state.upload_derivatives_key = None
         st.session_state.result = None
+        st.session_state.comparison_result = None
         st.session_state.source_key = None
         st.session_state.analysis = None
         st.session_state.proc_sig = None
@@ -1502,6 +1551,7 @@ with tab_enhance:
         st.session_state.upload_processing = None
         st.session_state.upload_derivatives_key = None
         st.session_state.result = None
+        st.session_state.comparison_result = None
         st.session_state.source_key = None
         st.session_state.analysis = None
         st.session_state.proc_sig = None
@@ -1520,6 +1570,7 @@ with tab_enhance:
             st.session_state.upload_processing = None
             st.session_state.upload_derivatives_key = None
             st.session_state.result = None
+            st.session_state.comparison_result = None
             st.session_state.analysis = None
             st.session_state.proc_sig = None
 
@@ -1591,13 +1642,33 @@ with tab_enhance:
                     st.caption(f"Target output: **{out_w} × {out_h}px** • Mode: **{st.session_state.k_mode}**")
                     if info.get("portrait") and info.get("blurry") and not st.session_state.k_gfpgan:
                         st.info("💡 Blurry face detected. Face reconstruction is OFF by default. AI upscaling can still synthesize small facial details; GFPGAN / CodeFormer may change facial appearance.")
-                    b1, b2 = st.columns(2)
+                    b1, b2, b3 = st.columns(3)
                     with b1:
                         st.button("🎯 Use recommended settings", on_click=apply_recommended, use_container_width=True)
                     with b2:
                         go = st.button("✨ Enhance Image", type="primary", use_container_width=True)
+                    with b3:
+                        compare_go = st.button(
+                            "🖼️ Create 3-way comparison",
+                            help="Runs both NEXORA modes sequentially. Professional AI may take several minutes.",
+                            use_container_width=True,
+                        )
+
+                if compare_go:
+                    with st.spinner("Generating both real NEXORA results. Professional AI may take several minutes..."):
+                        ok, err = run_three_way_comparison(
+                            processing_image, original, info,
+                            processing_scale, full_scale, uploaded.name, key
+                        )
+                    if ok:
+                        st.rerun()
+                    else:
+                        st.error(_processing_error_message(err))
+                        with st.expander("Technical details (for troubleshooting)"):
+                            st.code(str(err)[:3000])
 
                 if go:
+                    st.session_state.comparison_result = None
                     ok, err = run_enhancement(
                         processing_image, original, info,
                         processing_scale, full_scale, uploaded.name, key
@@ -1608,6 +1679,50 @@ with tab_enhance:
                         st.error(_processing_error_message(err))
                         with st.expander("Technical details (for troubleshooting)"):
                             st.code(str(err)[:3000])
+
+            comparison = st.session_state.get("comparison_result")
+            if comparison is not None:
+                st.markdown("### NEXORA — Real 3-Way Enhancement Comparison")
+                st.caption("These are actual outputs from the uploaded original and the two NEXORA processing pipelines.")
+                c_original, c_smart, c_prof = st.columns(3, gap="small")
+                with c_original:
+                    st.image(create_preview_image(comparison["original"]), use_container_width=True)
+                    st.markdown("**Original Image**")
+                    st.caption(f'{comparison["original"].width} × {comparison["original"].height}px')
+                with c_smart:
+                    st.image(create_preview_image(comparison["smart"]["image"]), use_container_width=True)
+                    st.markdown("**NEXORA Smart Enhancement**")
+                    st.caption(f'{comparison["smart"]["seconds"]:.1f}s • Conventional image processing')
+                with c_prof:
+                    st.image(create_preview_image(comparison["professional"]["image"]), use_container_width=True)
+                    st.markdown("**NEXORA Professional AI**")
+                    prof_label = "AI model used" if comparison["professional"]["ai_used"] else "AI unavailable — fallback used"
+                    st.caption(f'{comparison["professional"]["seconds"]:.1f}s • {prof_label}')
+                if not comparison["professional"]["ai_used"]:
+                    st.warning("Professional AI did not use an AI model in this run. Its panel is an OpenCV fallback, not an AI result. Check the AI model status in the sidebar.")
+                for note in comparison["professional"].get("missing_notes", []):
+                    st.warning(note)
+                dsmart, dprof = st.columns(2)
+                stem = Path(comparison["name"]).stem
+                with dsmart:
+                    st.download_button(
+                        "⬇️ Download Smart Enhancement",
+                        data=image_download_factory(comparison["smart"]["image"], "PNG"),
+                        file_name=f"{stem}_nexora_smart.png",
+                        mime="image/png",
+                        use_container_width=True,
+                    )
+                with dprof:
+                    st.download_button(
+                        "⬇️ Download Professional AI",
+                        data=image_download_factory(comparison["professional"]["image"], "PNG"),
+                        file_name=f"{stem}_nexora_professional.png",
+                        mime="image/png",
+                        use_container_width=True,
+                    )
+                if st.button("🔄 Clear comparison / try again", key="clear_three_way_comparison"):
+                    st.session_state.comparison_result = None
+                    st.rerun()
 
             res = st.session_state.result
             if res is not None:
