@@ -84,6 +84,45 @@ class ProfessionalAdaptiveProcessingTests(unittest.TestCase):
         self.assertTrue(smart_ai_needed({"sharp": 180, "compressed": True, "compression": 1.4}))
         self.assertFalse(smart_ai_needed({"sharp": 220, "mp": 3.0, "compressed": False}))
 
+    def test_adaptive_smart_detail_increases_real_edge_definition(self):
+        from enhancement_engine import _adaptive_smart_detail
+
+        source = np.zeros((64, 96, 3), dtype=np.uint8)
+        source[:, 32:64] = 150
+        source[:, 64:] = 220
+        softened = cv2.GaussianBlur(source, (0, 0), 1.8)
+        info = {"blur_need": 0.8, "noise": 0.0, "portrait": False, "noisy": False}
+        enhanced = _adaptive_smart_detail(softened, info, 0.62)
+
+        before_edge = abs(float(softened[:, 31:33].mean()) - float(softened[:, 32:34].mean()))
+        after_edge = abs(float(enhanced[:, 31:33].mean()) - float(enhanced[:, 32:34].mean()))
+        self.assertGreater(after_edge, before_edge)
+
+    def test_adaptive_smart_detail_does_not_amplify_flat_sensor_grain(self):
+        from enhancement_engine import _adaptive_smart_detail
+
+        rng = np.random.default_rng(2026)
+        source = np.clip(128 + rng.normal(0, 3, (96, 96, 3)), 0, 255).astype(np.uint8)
+        info = {"blur_need": 0.7, "noise": 9.0, "portrait": False, "noisy": True}
+        enhanced = _adaptive_smart_detail(source, info, 0.62)
+
+        before_std = float(np.std(source.astype(np.float32)))
+        after_std = float(np.std(enhanced.astype(np.float32)))
+        self.assertLessEqual(after_std, before_std + 0.15)
+
+    def test_adaptive_smart_detail_uses_gentler_portrait_strength(self):
+        from enhancement_engine import _adaptive_smart_detail
+
+        y, x = np.indices((64, 64))
+        source = np.stack((100 + 20 * np.sin(x), 110 + 18 * np.sin(y), 120 + 16 * np.sin(x + y)), axis=2)
+        source = np.clip(source, 0, 255).astype(np.uint8)
+        common = {"blur_need": 0.8, "noise": 0.0, "noisy": False}
+        general = _adaptive_smart_detail(source, {**common, "portrait": False}, 0.62)
+        portrait = _adaptive_smart_detail(source, {**common, "portrait": True}, 0.62)
+        general_change = float(np.mean(np.abs(general.astype(np.int16) - source.astype(np.int16))))
+        portrait_change = float(np.mean(np.abs(portrait.astype(np.int16) - source.astype(np.int16))))
+        self.assertLess(portrait_change, general_change)
+
     def test_smart_enhancement_refines_a_balanced_photo_without_loading_ai(self):
         y, x = np.indices((96, 128))
         pixels = np.stack(
