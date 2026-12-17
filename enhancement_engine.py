@@ -951,6 +951,29 @@ def _mode_smart(img, s, info, ai_will_run=False):
     return _adaptive_smart_detail(img, info, s)
 
 
+def _mode_ultra_clarity(img, s, info=None, ai_will_run=False):
+    """Aggressive clarity mode: deliberately favors crispness over artifact suppression."""
+    info = info or {}
+    if info.get("cast"):
+        img = _gray_world(img, 0.40)
+    if info.get("dark"):
+        img = _auto_brightness(img, target=128)
+        img = _shadows_highlights(img, 0.34, 0.10)
+
+    if ai_will_run:
+        # Keep pre-AI processing light; stronger detail is added after upscaling.
+        return img
+
+    need = float(np.clip(info.get("blur_need", 0.45), 0.0, 1.0))
+    img = _auto_contrast(img, strength=0.52)
+    img = _clahe(img, 1.05 + 0.85 * s, grid=10)
+    img = _vibrance(img, 0.22 + 0.28 * s)
+    # Intentionally stronger unsharp masking; visible grain/halos may increase.
+    img = _unsharp(img, 0.78 + 0.72 * s + 0.30 * need, 1.15)
+    img = _unsharp(img, 0.24 + 0.30 * s, 0.55)
+    return img
+
+
 def _mode_fast(img, s, info=None):
     """Lightweight OpenCV-only fast enhancement (seconds on CPU, zero AI models)."""
     need = info["blur_need"] if info else _blur_need_quick(img)
@@ -1201,6 +1224,7 @@ def _blur_need_quick(bgr):
 
 
 _MODE_FUNCTIONS = {
+    config.ULTRA_CLARITY_MODE: _mode_ultra_clarity,
     "Fast Enhancement": _mode_fast,
     "HD Enhancement": _mode_hd,
     "Ultra HD Enhancement": _mode_ultra_hd,
@@ -1243,7 +1267,7 @@ def enhance_image(
     is_fast = mode == "Fast Enhancement"
     is_ai_mode = upscaler is not None and not is_fast
 
-    if is_ai_mode and mode in ("Ultra HD Enhancement", "Professional AI Restoration", config.PROFESSIONAL_MODE):
+    if is_ai_mode and mode in ("Ultra HD Enhancement", "Professional AI Restoration", config.PROFESSIONAL_MODE, config.ULTRA_CLARITY_MODE):
         bgr = _MODE_FUNCTIONS[mode](bgr, s, info, ai_will_run=True)
     elif mode == config.SMART_MODE:
         bgr = _mode_smart(bgr, s, info, ai_will_run=is_ai_mode)
@@ -1311,7 +1335,15 @@ def enhance_image(
     # Face reconstruction is not performed here, but AI super-resolution can
     # still synthesize or alter fine facial details; identity is not guaranteed.
     if ai_used:
-        if mode == config.SMART_MODE:
+        if mode == config.ULTRA_CLARITY_MODE:
+            # Ultra Clarity intentionally applies a stronger post-AI detail pass.
+            # This can expose synthetic texture, grain and edge halos by design.
+            need = float(np.clip(info.get("blur_need", 0.45), 0.0, 1.0))
+            bgr = _clahe(bgr, clip=0.72 + 0.28 * s, grid=10)
+            bgr = _unsharp(bgr, 0.58 + 0.52 * s + 0.22 * need, 1.10)
+            bgr = _unsharp(bgr, 0.20 + 0.22 * s, 0.55)
+            clarity = min(100.0, float(clarity) * 1.30)
+        elif mode == config.SMART_MODE:
             # Smart Enhancement finishing: gently open dark midtones, retain
             # highlight detail, and add restrained local contrast after AI.
             # This brightens the photograph overall without bleaching skin.
