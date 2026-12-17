@@ -1131,8 +1131,8 @@ with st.sidebar:
         # profile remains available internally for diagnostics, not as a third UI choice.
         st.session_state.k_professional_quality = "Best Quality"
         st.caption(
-            "Uses Real-ESRGAN x4plus with conservative face-region protection. "
-            "NAFNet deblurring runs automatically when blur is detected."
+            "Uses the laptop-friendly Real-ESRGAN model, stronger source protection on faces, "
+            "and NAFNet only for severe blur to reduce processing time."
         )
     st.toggle(
         "Optional face retouching",
@@ -1340,10 +1340,10 @@ def run_enhancement(
         # analysis detects blur (or the measured sharpness is extremely low).
         # Smart Enhancement skips neural models to preserve its fast workflow.
         sharpness = float(info.get("sharp", 999.0) or 999.0)
-        blur_detected = bool(info.get("blurry")) or sharpness < 60.0
-        want_deblur = bool(
-            use_ai and is_professional and blur_detected
-        )
+        # Run the expensive NAFNet pass only for genuinely severe blur; moderate
+        # softness is handled by the laptop-friendly Real-ESRGAN model.
+        severe_blur = bool(info.get("very_blurry")) or sharpness < 35.0
+        want_deblur = bool(use_ai and is_professional and severe_blur)
         deblur_download_note = None
         if want_deblur and not deblur_ready():
             try:
@@ -1366,7 +1366,7 @@ def run_enhancement(
         upscaler = None
         if use_ai:
             if is_professional:
-                model = "Best quality (very slow)"
+                model = "Fast (recommended for laptops)"
                 if model not in AI_MODELS:
                     model = DEFAULT_MODEL
             elif mode == config.SMART_MODE:
@@ -1398,7 +1398,7 @@ def run_enhancement(
                     deblur=use_deblur,
                     progress=_prog,
                     face_protection_blend=(
-                        0.50 if is_professional and info.get("portrait") else None
+                        0.30 if is_professional and info.get("portrait") else None
                     ),
                     professional_optimization=is_professional,
                 )
