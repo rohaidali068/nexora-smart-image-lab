@@ -1234,6 +1234,20 @@ def _blur_need_quick(bgr):
     return float(np.clip((250.0 - cv2.Laplacian(gray, cv2.CV_64F).var()) / 250.0, 0.0, 1.0))
 
 
+def ultra_should_deblur(info):
+    """Enable NAFNet only for clearly soft or very-blurry Ultra Clarity inputs."""
+    info = info or {}
+    try:
+        sharpness = float(info.get("sharp", 999.0))
+    except (TypeError, ValueError):
+        sharpness = 999.0
+    try:
+        blur_need = float(np.clip(info.get("blur_need", 0.0), 0.0, 1.0))
+    except (TypeError, ValueError):
+        blur_need = 0.0
+    return bool(info.get("very_blurry")) or sharpness < 75.0 or blur_need >= 0.68
+
+
 _MODE_FUNCTIONS = {
     config.ULTRA_CLARITY_MODE: _mode_ultra_clarity,
     "Fast Enhancement": _mode_fast,
