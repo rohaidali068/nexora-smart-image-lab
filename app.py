@@ -1176,7 +1176,7 @@ with st.sidebar:
         "Enable Real-ESRGAN AI",
         key="k_ai",
         disabled=(not AI_READY) or fast_selected or professional_selected,
-        help="Enabled by default for AI modes. Smart Enhancement always uses the fast CPU pipeline; Ultra HD and Professional AI use neural models when enabled. Turn off for OpenCV-only processing.",
+        help="Smart Enhancement uses the fast AI model only when image analysis detects blur, low resolution or compression. Clean photos stay on the quick CPU pipeline. Turn off for OpenCV-only processing.",
     )
     st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected or professional_selected)
     if professional_selected:
@@ -1308,9 +1308,14 @@ def run_enhancement(
         is_ultra = mode == "Ultra HD Enhancement"
         is_pro_ai = mode == "Professional AI Restoration"
         is_professional = mode == config.PROFESSIONAL_MODE
-        # Smart Enhancement is intentionally CPU-only and predictable.
-        # Keep neural super-resolution in the separate Professional AI mode.
-        is_smart_ai = False
+        # Remini-style Smart Enhancement uses the laptop-friendly AI model
+        # only when analysis detects blur, low resolution, or compression.
+        # Clean photos stay on the fast OpenCV path.
+        is_smart_ai = (
+            mode == config.SMART_MODE
+            and bool(ss.get("k_ai", True))
+            and smart_ai_needed(info)
+        )
         is_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
 
         # Professional Enhancement never runs face reconstruction; its Stage 1
@@ -1318,13 +1323,14 @@ def run_enhancement(
         want_gfp = False if (is_fast or is_professional) else bool(ss.k_gfpgan)
         use_gfp = want_gfp and face_model_ready(ss.k_face_model)
 
-        # Smart Enhancement is deliberately kept on the lightweight OpenCV
-        # path to meet its fast-response goal. Professional AI always invokes
-        # the neural restoration pipeline when ONNX Runtime is available.
+        # Smart Enhancement invokes AI selectively for genuine detail-loss
+        # cases. It uses the fast model on the bounded processing image, with
+        # face reconstruction and NAFNet disabled to control memory and time.
         use_ai = bool(
             ml_available()
             and (
                 is_professional
+                or is_smart_ai
                 or ((is_ultra or is_pro_ai) and ss.get("k_ai", True))
             )
         )
@@ -1337,9 +1343,8 @@ def run_enhancement(
         _set_processing_progress(0.08, text="Analyzing and preparing your image...")
 
         # Professional AI runs NAFNet before super-resolution only when the
-        # analysis detects blur (or the measured sharpness is extremely low).
-        # Smart Enhancement never loads neural models; it always runs the
-        # deterministic, lightweight CPU enhancement path.
+        # analysis detects severe blur. Smart Enhancement deliberately skips
+        # NAFNet and face reconstruction, using only the fast SR model.
         sharpness = float(info.get("sharp", 999.0) or 999.0)
         # Run the expensive NAFNet pass only for genuinely severe blur; moderate
         # softness is handled by the laptop-friendly Real-ESRGAN model.
@@ -1371,8 +1376,7 @@ def run_enhancement(
                 if model not in AI_MODELS:
                     model = DEFAULT_MODEL
             elif mode == config.SMART_MODE:
-                # Kept for compatibility with explicitly requested Smart AI callers;
-                # the main app routes Smart Enhancement through CPU-only processing.
+                # Smart Enhancement always selects the lightweight laptop model.
                 model = DEFAULT_MODEL
             else:
                 model = ss.k_ai_model
