@@ -70,7 +70,7 @@ def _unsharp(img, amount, radius=1.2):
     return cv2.addWeighted(img, 1.0 + amount, blur, -amount, 0)
 
 
-def _restore_source_texture(source, enhanced, strength=0.30):
+def _restore_source_texture(source, enhanced, strength=0.30, noise_sigma=0.0):
     """Carry genuine fine texture from the full image into the AI result.
 
     This is applied uniformly to the whole frame (not just detected faces).
@@ -96,6 +96,13 @@ def _restore_source_texture(source, enhanced, strength=0.30):
     src = source.astype(np.float32)
     base = cv2.GaussianBlur(src, (0, 0), 1.0)
     residual = src - base
+    # Soft-threshold weak high-frequency fluctuations before restoring texture.
+    # This keeps stronger real edges while reducing fine sensor/compression grain.
+    noise_floor = float(np.clip(noise_sigma, 0.0, 30.0)) * 0.45
+    if noise_floor > 0.0:
+        residual = np.sign(residual) * np.maximum(
+            np.abs(residual) - noise_floor, 0.0
+        )
     out_h, out_w = enhanced.shape[:2]
     if residual.shape[:2] != (out_h, out_w):
         residual = cv2.resize(
@@ -414,7 +421,7 @@ def smart_ai_needed(info: dict) -> bool:
     megapixels = float(info.get("mp", 999.0) or 999.0)
     compression = float(info.get("compression", 0.0) or 0.0)
 
-    moderate_blur = bool(info.get("blurry")) and sharpness < 125.0
+    moderate_blur = bool(info.get("blurry")) and sharpness < 145.0
     very_blurry = sharpness < 60.0
     low_resolution = bool(info.get("low_res")) and megapixels <= 1.0
     visible_compression = bool(info.get("compressed")) and compression >= 1.35
@@ -890,7 +897,13 @@ def _finish(
 
 def _mode_smart(img, s, info, ai_will_run=False):
     if ai_will_run:
-        # Avoid double-sharpening or harsh contrast before Real-ESRGAN
+        # Avoid double-sharpening or harsh contrast before Real-ESRGAN.
+        # A very light edge-preserving pass reduces visible grain before the
+        # model can magnify it; the blend is intentionally restrained.
+        if info.get("noisy"):
+            filtered = cv2.bilateralFilter(img, 3, 18, 18)
+            img = _blend(img, filtered, 0.18)
+            del filtered
         if info.get("cast"):
             img = _gray_world(img, 0.35)
         if info.get("dark"):
@@ -1103,7 +1116,12 @@ def _remini_color_detail(img, info, strength):
     # Keep AI finishing deliberately restrained: Real-ESRGAN has already
     # synthesized edges, so a strong second sharpen can create halos and
     # make skin texture look artificial. The user's clarity control remains active.
-    return _unsharp(img, 0.06 + 0.08 * need + 0.03 * s, 1.0)
+    detail = 0.08 + 0.12 * need + 0.035 * s
+    if info.get("portrait"):
+        detail *= 0.75
+    if info.get("noisy"):
+        detail *= 0.65
+    return _unsharp(img, detail, 1.0)
 
 
 def _mode_portrait(img, s, info=None):
@@ -1231,7 +1249,10 @@ def enhance_image(
             if mode == config.SMART_MODE and smart_texture_source is not None:
                 texture_strength = 0.20 if info.get("noisy") else 0.30
                 bgr = _restore_source_texture(
-                    smart_texture_source, bgr, strength=texture_strength
+                    smart_texture_source,
+                    bgr,
+                    strength=texture_strength,
+                    noise_sigma=float(info.get("noise", 0.0) or 0.0),
                 )
             smart_texture_source = None
         except Exception as e:
@@ -1268,12 +1289,13 @@ def enhance_image(
             # highlight detail, and add restrained local contrast after AI.
             # This brightens the photograph overall without bleaching skin.
             brightness = float(info.get("brightness", 128.0))
-            if info.get("dark") or brightness < 112.0:
-                # Lift dark photos without applying a blanket whitening pass.
+            if (info.get("dark") or brightness < 112.0) and not info.get("blown"):
+                # Gamma lift is avoided when highlights are already clipped;
+                # local shadow recovery below then protects the bright regions.
                 target = 128 if brightness < 88.0 else 124
                 bgr = _auto_brightness(bgr, target=target)
-            shadow_amount = 0.34 if info.get("dark") else 0.22
-            highlight_amount = 0.035 if info.get("blown") else 0.075
+            shadow_amount = 0.42 if info.get("dark") else 0.22
+            highlight_amount = 0.35 if info.get("blown") else 0.075
             bgr = _shadows_highlights(
                 bgr, shadow_amount + 0.08 * s, highlight_amount
             )
