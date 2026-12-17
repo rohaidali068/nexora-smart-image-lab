@@ -681,6 +681,11 @@ def _available_memory_mb():
         return None
 
 
+def available_memory_mb():
+    """Public, conservative RAM check used to gate optional heavy AI profiles."""
+    return _available_memory_mb()
+
+
 def _adaptive_tile_size(
     img, preferred_tile, professional=False, available_memory_mb=None
 ):
