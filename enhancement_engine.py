@@ -952,26 +952,35 @@ def _mode_smart(img, s, info, ai_will_run=False):
 
 
 def _mode_ultra_clarity(img, s, info=None, ai_will_run=False):
-    """Aggressive clarity mode: deliberately favors crispness over artifact suppression."""
+    """Professional-grade restoration with an intentionally stronger clarity finish."""
     info = info or {}
+    s = float(np.clip(s, 0.0, 1.0))
+    need = float(np.clip(info.get("blur_need", _blur_need_quick(img)), 0.0, 1.0))
+
     if info.get("cast"):
-        img = _gray_world(img, 0.40)
+        img = _gray_world(img, 0.34)
     if info.get("dark"):
-        img = _auto_brightness(img, target=128)
-        img = _shadows_highlights(img, 0.34, 0.10)
+        img = _auto_brightness(img, target=127)
+        img = _shadows_highlights(img, 0.28, 0.09)
 
     if ai_will_run:
-        # Keep pre-AI processing light; stronger detail is added after upscaling.
+        # Keep the AI input clean; apply the stronger finish after super-resolution.
         return img
 
-    need = float(np.clip(info.get("blur_need", 0.45), 0.0, 1.0))
-    img = _auto_contrast(img, strength=0.52)
-    img = _clahe(img, 1.05 + 0.85 * s, grid=10)
-    img = _vibrance(img, 0.22 + 0.28 * s)
-    # Intentionally stronger unsharp masking; visible grain/halos may increase.
-    img = _unsharp(img, 0.78 + 0.72 * s + 0.30 * need, 1.15)
-    img = _unsharp(img, 0.24 + 0.30 * s, 0.55)
-    return img
+    # Professional-style fallback: gentle cleanup, tonal recovery, local contrast,
+    # richer colour, then a stronger two-scale detail pass.
+    denoise_amount = 0.06 + 0.08 * s
+    if info.get("noisy"):
+        denoise_amount *= 0.45
+    img = _denoise(img, denoise_amount)
+    img = _auto_contrast(img, strength=0.42)
+    img = _clahe(img, 0.82 + 0.62 * s, grid=10)
+    img = _vibrance(img, 0.18 + 0.22 * s)
+    if info.get("dull"):
+        img = _saturation(img, 1.04 + 0.08 * s)
+    detail = 0.48 + 0.48 * s + 0.28 * need
+    img = _unsharp(img, detail, 1.05)
+    return _unsharp(img, 0.22 + 0.24 * s, 0.52)
 
 
 def _mode_fast(img, s, info=None):
@@ -1135,6 +1144,8 @@ def _mode_ai_fallback(img, s, info, mode):
         img = _clahe(img, 0.70 + 0.55 * s)
         img = _vibrance(img, 0.16 + 0.18 * s)
         return _smart_sharpen(img, need, s)
+    if mode == config.ULTRA_CLARITY_MODE:
+        return _mode_ultra_clarity(img, s, info, ai_will_run=False)
     if mode == "Ultra HD Enhancement":
         return _mode_ultra_hd(img, s, info, ai_will_run=False)
     if mode == "Professional AI Restoration":
@@ -1263,6 +1274,8 @@ def enhance_image(
         info = analyze_image(img)
     if mode == config.PROFESSIONAL_MODE:
         s = _professional_adaptive_strength(info, s)
+    elif mode == config.ULTRA_CLARITY_MODE:
+        s = float(np.clip(s * 1.12, 0.0, 1.0))
 
     is_fast = mode == "Fast Enhancement"
     is_ai_mode = upscaler is not None and not is_fast
@@ -1290,15 +1303,18 @@ def enhance_image(
     # after Smart AI upscaling; this protects background detail as well as faces.
     smart_texture_source = (
         bgr.copy()
-        if mode == config.SMART_MODE and upscaler is not None
+        if mode in (config.SMART_MODE, config.ULTRA_CLARITY_MODE) and upscaler is not None
         else None
     )
     if not is_fast and upscaler is not None:
         try:
             bgr = upscaler(bgr, float(scale))
             ai_used = True
-            if mode == config.SMART_MODE and smart_texture_source is not None:
-                texture_strength = 0.20 if info.get("noisy") else 0.30
+            if mode in (config.SMART_MODE, config.ULTRA_CLARITY_MODE) and smart_texture_source is not None:
+                if mode == config.ULTRA_CLARITY_MODE:
+                    texture_strength = 0.38 if info.get("noisy") else 0.40
+                else:
+                    texture_strength = 0.20 if info.get("noisy") else 0.30
                 bgr = _restore_source_texture(
                     smart_texture_source,
                     bgr,
@@ -1336,13 +1352,13 @@ def enhance_image(
     # still synthesize or alter fine facial details; identity is not guaranteed.
     if ai_used:
         if mode == config.ULTRA_CLARITY_MODE:
-            # Ultra Clarity intentionally applies a stronger post-AI detail pass.
-            # This can expose synthetic texture, grain and edge halos by design.
+            # Professional colour/detail finish plus a stronger Ultra micro-detail pass.
             need = float(np.clip(info.get("blur_need", 0.45), 0.0, 1.0))
-            bgr = _clahe(bgr, clip=0.72 + 0.28 * s, grid=10)
-            bgr = _unsharp(bgr, 0.58 + 0.52 * s + 0.22 * need, 1.10)
-            bgr = _unsharp(bgr, 0.20 + 0.22 * s, 0.55)
-            clarity = min(100.0, float(clarity) * 1.30)
+            bgr = _professional_color_detail(bgr, info, s)
+            bgr = _clahe(bgr, clip=0.78 + 0.34 * s, grid=10)
+            bgr = _unsharp(bgr, 0.88 + 0.62 * s + 0.28 * need, 1.05)
+            bgr = _unsharp(bgr, 0.28 + 0.28 * s, 0.52)
+            clarity = min(100.0, float(clarity) * 1.45)
         elif mode == config.SMART_MODE:
             # Smart Enhancement finishing: gently open dark midtones, retain
             # highlight detail, and add restrained local contrast after AI.
