@@ -426,7 +426,7 @@ if not st.session_state.get("_face_safety_defaults_v1"):
     st.session_state.k_gfpgan = False
     st.session_state._face_safety_defaults_v1 = True
 
-if st.session_state.k_mode not in config.MAIN_MODES:
+if st.session_state.k_mode not in config.MODES:
     st.session_state.k_mode = config.SMART_MODE
 if st.session_state.k_size not in config.SIZE_OPTIONS:
     st.session_state.k_size = "2x Upscaling"
@@ -543,7 +543,7 @@ def apply_recommended():
     if not info:
         return
     rec = info["recommended"]
-    st.session_state.k_mode = rec["mode"] if rec["mode"] in config.MAIN_MODES else config.SMART_MODE
+    st.session_state.k_mode = rec["mode"] if rec["mode"] in config.MODES else config.SMART_MODE
     st.session_state.k_strength = rec["strength"]
     st.session_state.k_size = rec["size"] if rec["size"] in config.SIZE_OPTIONS else "2x Upscaling"
     # Recommendations must never silently enable face-altering operations.
@@ -1115,8 +1115,8 @@ with st.sidebar:
         st.session_state.proc_sig = None
         st.rerun()
     st.caption("Advanced AI deblurring, detail restoration and upscaling.")
-    st.selectbox("Enhancement mode", list(config.MAIN_MODES.keys()), key="k_mode")
-    st.caption(config.MAIN_MODES[st.session_state.k_mode])
+    st.selectbox("Enhancement mode", list(config.MODES.keys()), key="k_mode")
+    st.caption(config.MODES[st.session_state.k_mode])
 
     st.slider("Strength", 0, 100, key="k_strength")
     st.selectbox(
@@ -1322,14 +1322,24 @@ def run_enhancement(
         # Smart Enhancement is deliberately kept on the lightweight OpenCV
         # path to meet its fast-response goal. Professional AI always invokes
         # the neural restoration pipeline when ONNX Runtime is available.
-        use_ai = bool(is_professional and ml_available())
+        use_ai = bool(
+            ml_available()
+            and (
+                is_professional
+                or (is_smart_ai and ss.get("k_ai", True))
+                or ((is_ultra or is_pro_ai) and ss.get("k_ai", True))
+            )
+        )
 
         # Comparison preview is intentionally bounded for laptop responsiveness:
         # it uses a 640px source, the lightweight ONNX model, 1x output, and no
         # separate NAFNet pass. Full-quality Professional AI remains unchanged.
         eff_scale = (
             1.0 if comparison_preview
-            else (full_scale if use_ai else processing_scale)
+            else (
+                full_scale if is_professional
+                else processing_scale
+            )
         )
         sig = _build_proc_signature(source_key, eff_scale, mode_override=mode)
         if ss.get("result") is not None and ss.get("proc_sig") == sig:
@@ -1412,7 +1422,7 @@ def run_enhancement(
 
         t0 = time.time()
         enhance_input = (
-            processing_image if comparison_preview
+            processing_image if (comparison_preview or not is_professional)
             else (original if use_ai else processing_image)
         )
         enhanced, report = enhance_image(
@@ -1649,9 +1659,18 @@ with tab_enhance:
             will_smart_ai = (mode == config.SMART_MODE) and smart_ai_needed(info)
             will_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
             will_want_gfp = False if is_fast else bool(st.session_state.k_gfpgan)
-            # Match the actual processing route: Smart Enhancement is fast
-            # OpenCV-only; Professional AI uses ONNX restoration whenever available.
-            will_use_ai = bool(mode == config.PROFESSIONAL_MODE and ml_available())
+            # Smart Enhancement can use the lightweight AI model when analysis
+            # detects blur, low resolution or compression; Professional AI always
+            # uses the full AI route when ONNX Runtime is available.
+            will_use_ai = bool(
+                ml_available()
+                and (
+                    mode == config.PROFESSIONAL_MODE
+                    or (will_smart_ai and st.session_state.get("k_ai", True))
+                    or ((mode in ("Ultra HD Enhancement", "Professional AI Restoration"))
+                        and st.session_state.get("k_ai", True))
+                )
+            )
             display_scale = full_scale if will_use_ai else processing_scale
             display_w, display_h = (w, h) if will_use_ai else (process_w, process_h)
             out_w = int(round(display_w * display_scale))
