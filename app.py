@@ -1129,6 +1129,7 @@ with st.sidebar:
         # Ultra Clarity is a one-control workflow; AI is automatic with a safe
         # OpenCV fallback when ONNX Runtime or model files are unavailable.
         st.session_state.k_ai = True
+        st.session_state.k_ultra_quality = "Laptop Optimized"
         st.slider(
             "Clarity Strength",
             min_value=0.40,
