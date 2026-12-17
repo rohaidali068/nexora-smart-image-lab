@@ -1611,7 +1611,7 @@ with tab_enhance:
                 ml_available()
                 and (
                     mode == config.PROFESSIONAL_MODE
-                    or (mode == config.ULTRA_CLARITY_MODE and st.session_state.get("k_ai", True))
+                    or (mode == config.ULTRA_CLARITY_MODE and st.session_state.get("k_ai", True) and smart_ai_needed(info))
                     or ((mode in ("Ultra HD Enhancement", "Professional AI Restoration"))
                         and st.session_state.get("k_ai", True))
                 )
