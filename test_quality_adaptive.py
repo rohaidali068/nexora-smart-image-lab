@@ -28,7 +28,7 @@ class ProfessionalAdaptiveProcessingTests(unittest.TestCase):
             ),
             axis=2,
         ).clip(0, 255).astype(np.uint8)
-        source = Image.fromarray(pixels, mode="RGB")
+        source = Image.fromarray(pixels)
         info = analyze_image(source)
 
         enhanced, report = enhance_image(
