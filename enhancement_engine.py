@@ -366,11 +366,11 @@ def _compression_artifacts(gray):
 
 
 def smart_ai_needed(info: dict) -> bool:
-    """Run AI in automatic modes only for clearly severe restoration needs.
+    """Choose lightweight AI restoration when measured defects justify its CPU cost.
 
-    Mild softness, ordinary phone-photo resolution, or light JPEG blocking can
-    be handled by the faster OpenCV enhancement path. Explicit AI modes remain
-    available to users who want AI processing regardless of this auto decision.
+    Smart Enhancement uses the fast default model on a bounded working image.
+    Clean photos stay on the quick OpenCV path; moderate blur, genuinely small
+    images, and visible compression can use AI without forcing AI on every upload.
     """
     if not info:
         return False
@@ -379,16 +379,16 @@ def smart_ai_needed(info: dict) -> bool:
     megapixels = float(info.get("mp", 999.0) or 999.0)
     compression = float(info.get("compression", 0.0) or 0.0)
 
+    moderate_blur = bool(info.get("blurry")) and sharpness < 125.0
     very_blurry = sharpness < 60.0
-    severely_soft = bool(info.get("blurry")) and sharpness < 90.0
-    very_low_resolution = bool(info.get("low_res")) and megapixels <= 0.75
-    heavy_compression = bool(info.get("compressed")) and compression >= 1.40
+    low_resolution = bool(info.get("low_res")) and megapixels <= 1.0
+    visible_compression = bool(info.get("compressed")) and compression >= 1.35
 
     return bool(
         very_blurry
-        or severely_soft
-        or very_low_resolution
-        or heavy_compression
+        or moderate_blur
+        or low_resolution
+        or visible_compression
     )
 
 
