@@ -1281,7 +1281,7 @@ tab_enhance, tab_studio, tab_about, tab_history = st.tabs(
 # ----------------------------------------------------------------------
 def _build_proc_signature(source_key, eff_scale, mode_override=None):
     ss = st.session_state
-        mode = ss.k_mode
+    selected_mode = mode_override or ss.k_mode
     return json.dumps(
         [
             source_key, selected_mode, int(ss.k_strength), round(eff_scale, 3),
@@ -1304,7 +1304,7 @@ def run_enhancement(
     _set_processing_progress(0.03, text="Starting NEXORA image processing...")
 
     try:
-        mode = ss.k_mode
+        mode = mode_override or ss.k_mode
         is_fast = mode == "Fast Enhancement"
         is_ultra = mode == "Ultra HD Enhancement"
         is_pro_ai = mode == "Professional AI Restoration"
