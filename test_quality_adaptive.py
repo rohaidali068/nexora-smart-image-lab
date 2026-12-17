@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -12,6 +13,7 @@ from enhancement_engine import (
     _professional_adaptive_strength,
     smart_ai_needed,
     _professional_color_detail,
+    _restore_source_texture,
     analyze_image,
     enhance_image,
 )
@@ -19,6 +21,42 @@ from ml_engine import ml_upscale_detailed
 
 
 class ProfessionalAdaptiveProcessingTests(unittest.TestCase):
+
+    def test_source_texture_recovery_preserves_full_frame_detail(self):
+        y, x = np.indices((48, 64))
+        source = np.stack(
+            (
+                120 + 35 * np.sin(x * 0.9),
+                120 + 35 * np.sin(y * 0.8),
+                120 + 30 * np.sin((x + y) * 0.7),
+            ),
+            axis=2,
+        ).clip(0, 255).astype(np.uint8)
+        softened = cv2.GaussianBlur(source, (0, 0), 1.4)
+        recovered = _restore_source_texture(source, softened, strength=0.30)
+
+        self.assertEqual(recovered.shape, source.shape)
+        self.assertEqual(recovered.dtype, np.uint8)
+        self.assertGreater(
+            float(np.std(recovered.astype(np.float32) - softened.astype(np.float32))),
+            0.5,
+        )
+
+    def test_source_texture_recovery_supports_upscaled_output(self):
+        source = np.full((24, 32, 3), 128, dtype=np.uint8)
+        source[8:16, 8:24] = 190
+        enhanced = cv2.resize(source, (64, 48), interpolation=cv2.INTER_CUBIC)
+        recovered = _restore_source_texture(source, enhanced, strength=0.20)
+
+        self.assertEqual(recovered.shape, (48, 64, 3))
+        self.assertEqual(recovered.dtype, np.uint8)
+
+    def test_source_texture_recovery_zero_strength_is_noop(self):
+        source = np.random.default_rng(4).integers(0, 256, (20, 24, 3), dtype=np.uint8)
+        enhanced = source.copy()
+        result = _restore_source_texture(source, enhanced, strength=0.0)
+        np.testing.assert_array_equal(result, enhanced)
+
     def test_smart_ai_gate_selects_only_real_detail_loss(self):
         self.assertTrue(smart_ai_needed({"sharp": 80, "blurry": True, "mp": 1.2}))
         self.assertTrue(smart_ai_needed({"sharp": 180, "low_res": True, "mp": 0.5}))
