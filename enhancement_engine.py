@@ -1258,6 +1258,17 @@ def enhance_image(
         if face_fix and face_light > 0:
             bgr = _face_light_after(bgr, face_light / 100.0, skin=skin)
 
+    # A final, bounded clarity pass makes Smart Enhancement consistently
+    # produce a visible detail refinement even on already-balanced photos.
+    # Reduce it for portraits and noisy inputs to avoid harsh skin or grain.
+    if mode == config.SMART_MODE and not ai_used:
+        smart_finish = 0.20 + 0.10 * s
+        if info.get("portrait"):
+            smart_finish *= 0.68
+        if info.get("noisy"):
+            smart_finish *= 0.70
+        bgr = _unsharp(bgr, smart_finish, 1.0)
+
     out = _cv_to_pil(bgr)
     report = {
         "mode": mode,
