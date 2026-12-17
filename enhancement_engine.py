@@ -1235,7 +1235,7 @@ def _blur_need_quick(bgr):
 
 
 def ultra_should_deblur(info):
-    """Enable NAFNet only for clearly soft or very-blurry Ultra Clarity inputs."""
+    """Run the slow NAFNet stage only on genuinely severe blur, not mild softness."""
     info = info or {}
     try:
         sharpness = float(info.get("sharp", 999.0))
@@ -1245,7 +1245,11 @@ def ultra_should_deblur(info):
         blur_need = float(np.clip(info.get("blur_need", 0.0), 0.0, 1.0))
     except (TypeError, ValueError):
         blur_need = 0.0
-    return bool(info.get("very_blurry")) or sharpness < 75.0 or blur_need >= 0.68
+    # The general AI upscaler handles ordinary softness. NAFNet is reserved
+    # for severe blur because it adds a second full CPU inference stage.
+    return bool(info.get("very_blurry")) or (
+        sharpness < 35.0 and blur_need >= 0.82
+    )
 
 
 _MODE_FUNCTIONS = {
