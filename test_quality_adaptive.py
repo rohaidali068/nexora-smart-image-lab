@@ -57,8 +57,29 @@ class ProfessionalAdaptiveProcessingTests(unittest.TestCase):
         result = _restore_source_texture(source, enhanced, strength=0.0)
         np.testing.assert_array_equal(result, enhanced)
 
+    def test_source_texture_noise_threshold_reduces_weak_grain(self):
+        rng = np.random.default_rng(12)
+        source = np.clip(
+            128 + rng.normal(0, 3, (64, 64, 3)), 0, 255
+        ).astype(np.uint8)
+        enhanced = np.full_like(source, 128)
+        unfiltered = _restore_source_texture(
+            source, enhanced, strength=0.30, noise_sigma=0.0
+        )
+        noise_aware = _restore_source_texture(
+            source, enhanced, strength=0.30, noise_sigma=12.0
+        )
+        unfiltered_delta = float(np.mean(np.abs(
+            unfiltered.astype(np.int16) - enhanced.astype(np.int16)
+        )))
+        filtered_delta = float(np.mean(np.abs(
+            noise_aware.astype(np.int16) - enhanced.astype(np.int16)
+        )))
+        self.assertLess(filtered_delta, unfiltered_delta)
+
     def test_smart_ai_gate_selects_only_real_detail_loss(self):
         self.assertTrue(smart_ai_needed({"sharp": 80, "blurry": True, "mp": 1.2}))
+        self.assertTrue(smart_ai_needed({"sharp": 140, "blurry": True, "mp": 2.0}))
         self.assertTrue(smart_ai_needed({"sharp": 180, "low_res": True, "mp": 0.5}))
         self.assertTrue(smart_ai_needed({"sharp": 180, "compressed": True, "compression": 1.4}))
         self.assertFalse(smart_ai_needed({"sharp": 220, "mp": 3.0, "compressed": False}))
