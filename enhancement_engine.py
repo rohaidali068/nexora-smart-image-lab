@@ -196,7 +196,7 @@ def _adaptive_smart_detail(img, info, strength):
     residual = luminance - base
 
     noise = float(np.clip(info.get("noise", 0.0) or 0.0, 0.0, 24.0))
-    threshold = max(1.0, noise * 0.28)
+    threshold = max(1.0, noise * 0.42)
     detail = np.sign(residual) * np.maximum(np.abs(residual) - threshold, 0.0)
 
     need = float(np.clip(info.get("blur_need", 0.35), 0.0, 1.0))
