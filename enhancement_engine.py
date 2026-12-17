@@ -182,10 +182,34 @@ def _shadows_highlights(img, shadow=0.35, highlight=0.20):
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 
-def _smart_sharpen(img, need, s):
-    img = _unsharp(img, 0.30 + 0.95 * need + 0.22 * s, 1.4)
-    img = _unsharp(img, 0.15 + 0.50 * need, 0.7)
-    return img
+def _adaptive_smart_detail(img, info, strength):
+    """Recover visible luminance detail while suppressing noise and halo growth.
+
+    Unlike global unsharp masking, this uses a soft noise threshold and a
+    bounded single-scale detail layer. Portraits and noisy images receive a
+    lighter treatment so skin and grain are not exaggerated.
+    """
+    info = info or {}
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    luminance = lab[:, :, 0].astype(np.float32)
+    base = cv2.GaussianBlur(luminance, (0, 0), 1.05)
+    residual = luminance - base
+
+    noise = float(np.clip(info.get("noise", 0.0) or 0.0, 0.0, 24.0))
+    threshold = max(1.0, noise * 0.28)
+    detail = np.sign(residual) * np.maximum(np.abs(residual) - threshold, 0.0)
+
+    need = float(np.clip(info.get("blur_need", 0.35), 0.0, 1.0))
+    amount = 0.34 + 0.34 * need + 0.10 * float(np.clip(strength, 0.0, 1.0))
+    if info.get("portrait"):
+        amount *= 0.72
+    if info.get("noisy"):
+        amount *= 0.68
+
+    # Bound the correction to avoid bright/dark ringing around strong edges.
+    luminance = np.clip(luminance + np.clip(detail, -10.0, 10.0) * amount, 0.0, 255.0)
+    lab[:, :, 0] = luminance.astype(np.uint8)
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 
 _face_cascade = None
@@ -924,7 +948,7 @@ def _mode_smart(img, s, info, ai_will_run=False):
     img = _shadows_highlights(img, 0.25 + 0.35 * s, (0.12 + 0.22 * s) if info["blown"] else 0.08)
     img = _clahe(img, 0.70 + 0.70 * s)
     img = _vibrance(img, 0.18 + 0.24 * s)
-    return _smart_sharpen(img, info["blur_need"], s)
+    return _adaptive_smart_detail(img, info, s)
 
 
 def _mode_fast(img, s, info=None):
@@ -1330,17 +1354,6 @@ def enhance_image(
         )
         if face_fix and face_light > 0:
             bgr = _face_light_after(bgr, face_light / 100.0, skin=skin)
-
-    # A final, bounded clarity pass makes Smart Enhancement consistently
-    # produce a visible detail refinement even on already-balanced photos.
-    # Reduce it for portraits and noisy inputs to avoid harsh skin or grain.
-    if mode == config.SMART_MODE and not ai_used:
-        smart_finish = 0.20 + 0.10 * s
-        if info.get("portrait"):
-            smart_finish *= 0.68
-        if info.get("noisy"):
-            smart_finish *= 0.70
-        bgr = _unsharp(bgr, smart_finish, 1.0)
 
     out = _cv_to_pil(bgr)
     report = {
