@@ -271,3 +271,46 @@ class UltraClarityPipelineSelectionTests(unittest.TestCase):
 
     def test_ultra_deblur_skips_clear_images(self):
         self.assertFalse(ultra_should_deblur({"sharp": 180, "blur_need": 0.2}))
+
+
+
+class UltraClarityFinishTests(unittest.TestCase):
+    def test_ultra_finish_returns_bounded_full_frame_image(self):
+        from enhancement_engine import _ultra_clarity_finish
+
+        y, x = np.indices((96, 128))
+        source = np.stack(
+            (70 + x // 3, 75 + y // 3, 82 + (x + y) // 6),
+            axis=2,
+        ).clip(0, 255).astype(np.uint8)
+        info = {
+            "blur_need": 0.75, "noise": 1.0, "noisy": False,
+            "portrait": False, "low_contrast": True, "dull": True,
+        }
+        result = _ultra_clarity_finish(source, info, 0.75)
+
+        self.assertEqual(result.shape, source.shape)
+        self.assertEqual(result.dtype, np.uint8)
+        self.assertTrue(np.isfinite(result).all())
+        self.assertGreater(float(result.mean()), float(source.mean()))
+
+    def test_ultra_finish_is_more_conservative_for_noisy_portraits(self):
+        from enhancement_engine import _ultra_clarity_finish
+
+        rng = np.random.default_rng(77)
+        source = np.clip(
+            118 + rng.normal(0, 5, (80, 80, 3)), 0, 255
+        ).astype(np.uint8)
+        common = {"blur_need": 0.7, "noise": 10.0, "noisy": True}
+        portrait = _ultra_clarity_finish(
+            source, {**common, "portrait": True}, 0.75
+        )
+        landscape = _ultra_clarity_finish(
+            source, {**common, "portrait": False}, 0.75
+        )
+        self.assertEqual(portrait.shape, source.shape)
+        self.assertEqual(landscape.shape, source.shape)
+        self.assertLessEqual(
+            float(np.std(portrait.astype(np.float32))),
+            float(np.std(landscape.astype(np.float32))) + 0.5,
+        )
