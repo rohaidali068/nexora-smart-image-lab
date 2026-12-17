@@ -1331,7 +1331,6 @@ def run_enhancement(
 
         eff_scale = full_scale if is_professional else processing_scale
         sig = _build_proc_signature(source_key, eff_scale, mode_override=mode)
-        sig = _build_proc_signature(source_key, eff_scale, mode_override=mode)
         if ss.get("result") is not None and ss.get("proc_sig") == sig:
             return True, None
 
