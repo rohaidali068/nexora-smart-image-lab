@@ -405,6 +405,7 @@ for _key in ("upload_preview", "upload_processing", "upload_derivatives_key"):
 DEFAULTS = {
     "k_mode": config.SMART_MODE,
     "k_strength": 62,
+    "k_ultra_strength": 0.75,
     "k_size": "2x Upscaling",
     "k_face": False,
     "k_face_light": 0,
@@ -1123,154 +1124,176 @@ with st.sidebar:
     st.selectbox("Enhancement mode", list(config.MODES.keys()), key="k_mode")
     st.caption(config.MODES[st.session_state.k_mode])
 
-    st.slider("Strength", 0, 100, key="k_strength")
-    st.selectbox(
-        "Output resolution",
-        config.SIZE_OPTIONS,
-        key="k_size",
-        help="2x Upscaling is fast on CPU. Choose 4K Export for up to 3840px output.",
-    )
-    fast_selected = st.session_state.k_mode == "Fast Enhancement"
-    smart_selected = st.session_state.k_mode == config.SMART_MODE
-    professional_selected = st.session_state.k_mode == config.PROFESSIONAL_MODE
-    if professional_selected:
-        # Professional AI uses the laptop-optimized model and natural face protection.
-        st.session_state.k_professional_quality = "Laptop Optimized"
-        st.caption(
-            "Uses the laptop-friendly Real-ESRGAN model, stronger source protection on faces, "
-            "and NAFNet only for severe blur to reduce processing time."
-        )
-    if st.session_state.k_mode == config.ULTRA_CLARITY_MODE:
-        st.selectbox(
-            "Ultra Clarity AI quality",
-            ["Laptop Optimized", "Higher Quality (slower)"],
-            key="k_ultra_quality",
-            help="Laptop Optimized uses the small fast model. Higher Quality uses the larger Real-ESRGAN model only when at least 2.2 GB RAM is available.",
-        )
-        st.caption(
-            "Ultra Clarity adds NAFNet AI deblurring for strongly blurred photos, "
-            "then runs Real-ESRGAN and a natural detail/colour finish. Face reconstruction stays off."
-        )
-    st.toggle(
-        "Optional face retouching",
-        key="k_face",
-        disabled=fast_selected or professional_selected,
-        help="OFF by default. When enabled, local skin smoothing and sharpening can change facial texture. Professional Enhancement uses its own conservative face protection.",
-    )
-    st.slider(
-        "Optional face lighting adjustment",
-        0,
-        100,
-        key="k_face_light",
-        disabled=(not st.session_state.k_face) or fast_selected or professional_selected,
-        help="Changes facial-region brightness. Keep at 0 for strict preservation of the original face and skin tone.",
-    )
-
-    st.markdown("**🤖 AI Ultra Restore (Stage 1: Real-ESRGAN)**")
-    ai_info = ai_status(st.session_state.get("k_ai_model"))
-    AI_READY = ai_info.get("available", False)
-
-    if AI_READY:
-        if ai_info.get("loaded"):
-            st.success(f"{ai_info['model_state']} • {ai_info['restoration_state']} ({ai_info.get('device', 'CPU')})")
-        elif ai_info.get("ready"):
-            st.success(f"{ai_info['restoration_state']} ({ai_info['model']}, {ai_info.get('device', 'CPU')})")
-        else:
-            st.info(f"{ai_info['model_state']} • {ai_info['restoration_state']}")
-            if ai_info.get("note"):
-                st.caption(ai_info["note"])
-        if not ai_info.get("loaded") and st.button("⚡ Verify / Preload AI Model", key="sb_preload_ai", use_container_width=True):
-            with st.spinner(f"Loading {ai_info['model']}..."):
-                ok_load, msg_load = preload_check(st.session_state.get("k_ai_model"))
-                if ok_load:
-                    st.rerun()
-                else:
-                    st.error(msg_load)
-    else:
-        st.error(f"{ai_info['model_state']} • {ai_info['restoration_state']}")
-        st.caption(str(ai_info.get("error", "Unknown AI error")))
-
-    st.toggle(
-        "Enable Real-ESRGAN AI",
-        key="k_ai",
-        disabled=(not AI_READY) or fast_selected or professional_selected,
-        help="Smart Enhancement uses the fast AI model only when image analysis detects blur, low resolution or compression. Clean photos stay on the quick CPU pipeline. Turn off for OpenCV-only processing.",
-    )
-    st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected or smart_selected or professional_selected)
-    if smart_selected:
-        st.caption("Smart Enhancement automatically uses the fast laptop model only when image analysis finds detail loss.")
-    if professional_selected:
-        st.caption("Professional Enhancement automatically uses the Best quality AI model. Other modes keep your selected AI model.")
-
-    st.toggle(
-        "AI Deblurring (NAFNet)",
-        key="k_deblur",
-        disabled=(not AI_READY) or fast_selected or professional_selected,
-        help="For blurry photos, NEXORA automatically attempts NAFNet deblurring before Real-ESRGAN. Professional Enhancement uses its dedicated adaptive workflow without NAFNet.",
-    )
-    if st.session_state.k_deblur and AI_READY and not fast_selected and not deblur_ready():
-        st.warning("NAFNet model (deblurring_nafnet_2025may.onnx, ~92 MB) is missing.")
-        if st.button("⬇️ Download NAFNet (~92 MB)", key="sb_dl_deblur", use_container_width=True):
-            with st.spinner("Downloading NAFNet ONNX model..."):
-                try:
-                    download_deblur_model()
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"Download failed: {exc}")
-
-    # Preserved Left Sidebar Section: Optional Portrait GFPGAN (+ CodeFormer option)
-    st.markdown("**🙂 Optional AI Face Reconstruction (Stage 2)**")
-    st.toggle(
-        "Optional Portrait GFPGAN / CodeFormer",
-        key="k_gfpgan",
-        disabled=(not AI_READY) or fast_selected or professional_selected,
-        help="OFF by default to preserve your original facial identity. GFPGAN/CodeFormer can reconstruct facial details and may subtly change appearance. Professional Enhancement never runs Stage 2 face reconstruction.",
-    )
-    st.selectbox(
-        "Face restoration model",
-        FACE_MODELS,
-        key="k_face_model",
-        disabled=(not st.session_state.k_gfpgan) or fast_selected or professional_selected,
-    )
-    st.slider(
-        "Face Restoration Strength",
-        20,
-        90,
-        key="k_gfpgan_strength",
-        disabled=(not st.session_state.k_gfpgan) or fast_selected,
-        help="Controls blend strength to prevent artificial or plastic-looking skin.",
-    )
-    if "CodeFormer" in st.session_state.k_face_model:
+    ultra_selected = st.session_state.k_mode == config.ULTRA_CLARITY_MODE
+    if ultra_selected:
+        # Ultra Clarity is a one-control workflow; AI is automatic with a safe
+        # OpenCV fallback when ONNX Runtime or model files are unavailable.
+        st.session_state.k_ai = True
         st.slider(
-            "CodeFormer Identity Fidelity",
-            20,
-            100,
-            key="k_codeformer_fidelity",
-            disabled=(not st.session_state.k_gfpgan) or fast_selected or professional_selected,
-            help="Higher fidelity may reduce reconstruction, but cannot guarantee identity preservation. Any face reconstruction can change appearance.",
+            "Clarity Strength",
+            min_value=0.40,
+            max_value=1.00,
+            step=0.05,
+            key="k_ultra_strength",
+            help="Controls how strongly AI restoration is blended with the original image. 0.75 is the natural default.",
         )
-
-    sel_face_model = st.session_state.k_face_model
-    if st.session_state.k_gfpgan and AI_READY and not fast_selected and not face_model_ready(sel_face_model):
-        is_cf = "CodeFormer" in sel_face_model
-        fname = "codeformer.onnx (~377 MB)" if is_cf else "GFPGANv1.4.onnx (~340 MB)"
-        st.error(f"Missing face model: {fname} is not downloaded yet.")
-        if st.button(f"⬇️ Download {sel_face_model}", key="sb_dl_face", use_container_width=True):
-            with st.spinner(f"Downloading {fname}..."):
-                try:
-                    if is_cf:
-                        download_codeformer_model()
+        st.caption("Automatic restoration: gentle cleanup, exposure balance, Real-ESRGAN detail recovery and optional face restoration when its model is installed.")
+        st.selectbox(
+            "Output resolution",
+            config.SIZE_OPTIONS,
+            key="k_size",
+            help="Choose 2x, 4x or 4K export. Processing time depends on image size and CPU.",
+        )
+    else:
+        st.slider("Strength", 0, 100, key="k_strength")
+        st.selectbox(
+            "Output resolution",
+            config.SIZE_OPTIONS,
+            key="k_size",
+            help="2x Upscaling is fast on CPU. Choose 4K Export for up to 3840px output.",
+        )
+        fast_selected = st.session_state.k_mode == "Fast Enhancement"
+        smart_selected = st.session_state.k_mode == config.SMART_MODE
+        professional_selected = st.session_state.k_mode == config.PROFESSIONAL_MODE
+        if professional_selected:
+            # Professional AI uses the laptop-optimized model and natural face protection.
+            st.session_state.k_professional_quality = "Laptop Optimized"
+            st.caption(
+                "Uses the laptop-friendly Real-ESRGAN model, stronger source protection on faces, "
+                "and NAFNet only for severe blur to reduce processing time."
+            )
+        if st.session_state.k_mode == config.ULTRA_CLARITY_MODE:
+            st.selectbox(
+                "Ultra Clarity AI quality",
+                ["Laptop Optimized", "Higher Quality (slower)"],
+                key="k_ultra_quality",
+                help="Laptop Optimized uses the small fast model. Higher Quality uses the larger Real-ESRGAN model only when at least 2.2 GB RAM is available.",
+            )
+            st.caption(
+                "Ultra Clarity adds NAFNet AI deblurring for strongly blurred photos, "
+                "then runs Real-ESRGAN and a natural detail/colour finish. Face reconstruction stays off."
+            )
+        st.toggle(
+            "Optional face retouching",
+            key="k_face",
+            disabled=fast_selected or professional_selected,
+            help="OFF by default. When enabled, local skin smoothing and sharpening can change facial texture. Professional Enhancement uses its own conservative face protection.",
+        )
+        st.slider(
+            "Optional face lighting adjustment",
+            0,
+            100,
+            key="k_face_light",
+            disabled=(not st.session_state.k_face) or fast_selected or professional_selected,
+            help="Changes facial-region brightness. Keep at 0 for strict preservation of the original face and skin tone.",
+        )
+    
+        st.markdown("**🤖 AI Ultra Restore (Stage 1: Real-ESRGAN)**")
+        ai_info = ai_status(st.session_state.get("k_ai_model"))
+        AI_READY = ai_info.get("available", False)
+    
+        if AI_READY:
+            if ai_info.get("loaded"):
+                st.success(f"{ai_info['model_state']} • {ai_info['restoration_state']} ({ai_info.get('device', 'CPU')})")
+            elif ai_info.get("ready"):
+                st.success(f"{ai_info['restoration_state']} ({ai_info['model']}, {ai_info.get('device', 'CPU')})")
+            else:
+                st.info(f"{ai_info['model_state']} • {ai_info['restoration_state']}")
+                if ai_info.get("note"):
+                    st.caption(ai_info["note"])
+            if not ai_info.get("loaded") and st.button("⚡ Verify / Preload AI Model", key="sb_preload_ai", use_container_width=True):
+                with st.spinner(f"Loading {ai_info['model']}..."):
+                    ok_load, msg_load = preload_check(st.session_state.get("k_ai_model"))
+                    if ok_load:
+                        st.rerun()
                     else:
-                        download_gfpgan_model()
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"Download failed: {exc}")
-
-    with st.expander("🎛️ Fine-tune"):
-        st.slider("Highlights", 0, 100, key="k_hl")
-        st.slider("Color richness", 0, 100, key="k_viv")
-        st.slider("Zoom clarity (detail)", 0, 100, key="k_clar")
-
+                        st.error(msg_load)
+        else:
+            st.error(f"{ai_info['model_state']} • {ai_info['restoration_state']}")
+            st.caption(str(ai_info.get("error", "Unknown AI error")))
+    
+        st.toggle(
+            "Enable Real-ESRGAN AI",
+            key="k_ai",
+            disabled=(not AI_READY) or fast_selected or professional_selected,
+            help="Smart Enhancement uses the fast AI model only when image analysis detects blur, low resolution or compression. Clean photos stay on the quick CPU pipeline. Turn off for OpenCV-only processing.",
+        )
+        st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected or smart_selected or professional_selected)
+        if smart_selected:
+            st.caption("Smart Enhancement automatically uses the fast laptop model only when image analysis finds detail loss.")
+        if professional_selected:
+            st.caption("Professional Enhancement automatically uses the Best quality AI model. Other modes keep your selected AI model.")
+    
+        st.toggle(
+            "AI Deblurring (NAFNet)",
+            key="k_deblur",
+            disabled=(not AI_READY) or fast_selected or professional_selected,
+            help="For blurry photos, NEXORA automatically attempts NAFNet deblurring before Real-ESRGAN. Professional Enhancement uses its dedicated adaptive workflow without NAFNet.",
+        )
+        if st.session_state.k_deblur and AI_READY and not fast_selected and not deblur_ready():
+            st.warning("NAFNet model (deblurring_nafnet_2025may.onnx, ~92 MB) is missing.")
+            if st.button("⬇️ Download NAFNet (~92 MB)", key="sb_dl_deblur", use_container_width=True):
+                with st.spinner("Downloading NAFNet ONNX model..."):
+                    try:
+                        download_deblur_model()
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Download failed: {exc}")
+    
+        # Preserved Left Sidebar Section: Optional Portrait GFPGAN (+ CodeFormer option)
+        st.markdown("**🙂 Optional AI Face Reconstruction (Stage 2)**")
+        st.toggle(
+            "Optional Portrait GFPGAN / CodeFormer",
+            key="k_gfpgan",
+            disabled=(not AI_READY) or fast_selected or professional_selected,
+            help="OFF by default to preserve your original facial identity. GFPGAN/CodeFormer can reconstruct facial details and may subtly change appearance. Professional Enhancement never runs Stage 2 face reconstruction.",
+        )
+        st.selectbox(
+            "Face restoration model",
+            FACE_MODELS,
+            key="k_face_model",
+            disabled=(not st.session_state.k_gfpgan) or fast_selected or professional_selected,
+        )
+        st.slider(
+            "Face Restoration Strength",
+            20,
+            90,
+            key="k_gfpgan_strength",
+            disabled=(not st.session_state.k_gfpgan) or fast_selected,
+            help="Controls blend strength to prevent artificial or plastic-looking skin.",
+        )
+        if "CodeFormer" in st.session_state.k_face_model:
+            st.slider(
+                "CodeFormer Identity Fidelity",
+                20,
+                100,
+                key="k_codeformer_fidelity",
+                disabled=(not st.session_state.k_gfpgan) or fast_selected or professional_selected,
+                help="Higher fidelity may reduce reconstruction, but cannot guarantee identity preservation. Any face reconstruction can change appearance.",
+            )
+    
+        sel_face_model = st.session_state.k_face_model
+        if st.session_state.k_gfpgan and AI_READY and not fast_selected and not face_model_ready(sel_face_model):
+            is_cf = "CodeFormer" in sel_face_model
+            fname = "codeformer.onnx (~377 MB)" if is_cf else "GFPGANv1.4.onnx (~340 MB)"
+            st.error(f"Missing face model: {fname} is not downloaded yet.")
+            if st.button(f"⬇️ Download {sel_face_model}", key="sb_dl_face", use_container_width=True):
+                with st.spinner(f"Downloading {fname}..."):
+                    try:
+                        if is_cf:
+                            download_codeformer_model()
+                        else:
+                            download_gfpgan_model()
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Download failed: {exc}")
+    
+        with st.expander("🎛️ Fine-tune"):
+            st.slider("Highlights", 0, 100, key="k_hl")
+            st.slider("Color richness", 0, 100, key="k_viv")
+            st.slider("Zoom clarity (detail)", 0, 100, key="k_clar")
+    
+    
     st.divider()
     st.caption(f"History images auto-delete after {config.RETENTION_HOURS} hours.")
 
@@ -1303,7 +1326,10 @@ def _build_proc_signature(source_key, eff_scale, mode_override=None):
     selected_mode = mode_override or ss.k_mode
     return json.dumps(
         [
-            source_key, selected_mode, int(ss.k_strength), round(eff_scale, 3),
+            source_key, selected_mode,
+            int(round(float(ss.get("k_ultra_strength", 0.75)) * 100))
+            if selected_mode == config.ULTRA_CLARITY_MODE else int(ss.k_strength),
+            round(eff_scale, 3),
             bool(ss.k_face), int(ss.k_face_light), int(ss.k_hl), int(ss.k_viv),
             int(ss.k_clar), bool(ss.k_ai), ss.k_ai_model,
             (
@@ -1345,8 +1371,21 @@ def run_enhancement(
 
         # Professional Enhancement never runs face reconstruction; its Stage 1
         # face-region protection is the identity-safety path for this mode.
-        want_gfp = False if (is_fast or is_professional or mode in (config.SMART_MODE, config.ULTRA_CLARITY_MODE)) else bool(ss.k_gfpgan)
-        use_gfp = want_gfp and face_model_ready(ss.k_face_model)
+        ultra_face_model = None
+        if is_ultra_clarity:
+            # Use an already-installed face model only; never download a 340-377 MB
+            # model automatically on an 8 GB laptop.
+            if codeformer_ready():
+                ultra_face_model = "CodeFormer (Identity Fidelity)"
+            elif gfpgan_ready():
+                ultra_face_model = "GFPGAN v1.4"
+        want_gfp = bool(ultra_face_model) if is_ultra_clarity else (
+            False if (is_fast or is_professional or mode == config.SMART_MODE)
+            else bool(ss.k_gfpgan)
+        )
+        use_gfp = want_gfp and face_model_ready(
+            ultra_face_model if is_ultra_clarity else ss.k_face_model
+        )
 
         # Smart Enhancement invokes AI selectively for genuine detail-loss
         # cases. It uses the fast model on the bounded processing image, with
@@ -1424,7 +1463,7 @@ def run_enhancement(
                 model = ss.k_ai_model
             gfp_str = float(ss.k_gfpgan_strength) / 100.0
             cf_fid = float(ss.k_codeformer_fidelity) / 100.0
-            f_model = ss.k_face_model
+            f_model = ultra_face_model if is_ultra_clarity and ultra_face_model else ss.k_face_model
             _set_processing_progress(0.20, text=f"Loading AI model: {model}...")
 
             def _prog(frac, done, total):
@@ -1440,9 +1479,13 @@ def run_enhancement(
                     sc,
                     model_name=model,
                     face_restore=use_gfp,
-                    face_strength=gfp_str,
+                    face_strength=(0.48 if is_ultra_clarity else gfp_str),
                     face_model=f_model,
-                    fidelity=cf_fid,
+                    fidelity=(0.92 if is_ultra_clarity else cf_fid),
+                    ai_blend_strength=(
+                        0.55 + 0.42 * float(ss.get("k_ultra_strength", 0.75))
+                        if is_ultra_clarity else None
+                    ),
                     deblur=use_deblur,
                     progress=_prog,
                     face_protection_blend=(
@@ -1471,7 +1514,10 @@ def run_enhancement(
         enhanced, report = enhance_image(
             enhance_input,
             mode=mode,
-            strength=ss.k_strength,
+            strength=(
+                float(ss.get("k_ultra_strength", 0.75)) * 100.0
+                if is_ultra_clarity else ss.k_strength
+            ),
             scale=eff_scale,
             face_fix=False if (is_fast or is_professional) else ss.k_face,
             highlights=ss.k_hl,
