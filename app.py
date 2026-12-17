@@ -1280,11 +1280,12 @@ tab_enhance, tab_studio, tab_about, tab_history = st.tabs(
 # ----------------------------------------------------------------------
 # TAB 1 - Enhance
 # ----------------------------------------------------------------------
-def _build_proc_signature(source_key, eff_scale):
+def _build_proc_signature(source_key, eff_scale, mode_override=None):
     ss = st.session_state
+    selected_mode = mode_override or ss.k_mode
     return json.dumps(
         [
-            source_key, ss.k_mode, int(ss.k_strength), round(eff_scale, 3),
+            source_key, selected_mode, int(ss.k_strength), round(eff_scale, 3),
             bool(ss.k_face), int(ss.k_face_light), int(ss.k_hl), int(ss.k_viv),
             int(ss.k_clar), bool(ss.k_ai), ss.k_ai_model,
             ss.get("k_professional_quality", "Best Quality"), bool(ss.k_deblur),
@@ -1296,14 +1297,15 @@ def _build_proc_signature(source_key, eff_scale):
 
 
 def run_enhancement(
-    processing_image, original, info, processing_scale, full_scale, name, source_key
+    processing_image, original, info, processing_scale, full_scale, name, source_key,
+    mode_override=None,
 ):
     ss = st.session_state
     overlay_slot.markdown(loading_html(), unsafe_allow_html=True)
     _set_processing_progress(0.03, text="Starting NEXORA image processing...")
 
     try:
-        mode = ss.k_mode
+        mode = mode_override or ss.k_mode
         is_fast = mode == "Fast Enhancement"
         is_ultra = mode == "Ultra HD Enhancement"
         is_pro_ai = mode == "Professional AI Restoration"
@@ -1324,7 +1326,7 @@ def run_enhancement(
         # AI uses the EXIF-corrected original; non-AI processing keeps the
         # bounded working copy to protect CPU and memory on modest laptops.
         eff_scale = full_scale if use_ai else processing_scale
-        sig = _build_proc_signature(source_key, eff_scale)
+        sig = _build_proc_signature(source_key, eff_scale, mode_override=mode)
         if ss.get("result") is not None and ss.get("proc_sig") == sig:
             return True, None
 
@@ -1471,16 +1473,15 @@ def run_enhancement(
 def run_three_way_comparison(processing_image, original, info, processing_scale, full_scale, name, source_key):
     """Run both actual NEXORA modes sequentially and retain their outputs."""
     ss = st.session_state
-    original_mode = ss.k_mode
     outputs = {}
     try:
         for mode in (config.SMART_MODE, config.PROFESSIONAL_MODE):
-            ss.k_mode = mode
             ss.result = None
             ss.proc_sig = None
             ok, error = run_enhancement(
                 processing_image, original, info,
-                processing_scale, full_scale, name, source_key
+                processing_scale, full_scale, name, source_key,
+                mode_override=mode,
             )
             if not ok:
                 raise RuntimeError(f"{mode} failed: {error}")
@@ -1509,7 +1510,6 @@ def run_three_way_comparison(processing_image, original, info, processing_scale,
         ss.comparison_result = None
         return False, str(exc)
     finally:
-        ss.k_mode = original_mode
         ss.result = None
         ss.proc_sig = None
         gc.collect()
