@@ -17,6 +17,7 @@ from pathlib import Path
 
 import streamlit as st
 import streamlit.components.v1 as components
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import auth
@@ -1273,8 +1274,8 @@ def _set_processing_progress(value, text):
     step_slot.progress(pct, text=text)
 
 
-tab_enhance, tab_studio, tab_about, tab_history = st.tabs(
-    ["✨ Enhance", "🎨 Pro Studio", "ℹ️ About", "🕘 History"]
+tab_enhance, tab_studio, tab_about, tab_history, tab_blur = st.tabs(
+    ["✨ Enhance", "🎨 Pro Studio", "ℹ️ About", "🕘 History", "🌫️ AI Background Blur"]
 )
 
 
@@ -1882,3 +1883,101 @@ with tab_history:
                 else:
                     st.caption("Image files expired or removed.")
                 st.markdown("</div>", unsafe_allow_html=True)
+
+# ----------------------------------------------------------------------
+# TAB 5 - AI Background Blur
+# ----------------------------------------------------------------------
+with tab_blur:
+    st.markdown(
+        '<div class="nx-card"><h3>🌫️ AI Background Blur</h3>'
+        '<p style="color:#cfdcf7;margin:0;line-height:1.6">'
+        'Keep the main subject sharp while adding a natural, adjustable blur to the background. '
+        'This tool is separate from Smart Enhancement and never changes the enhancement result automatically.'
+        '</p></div>',
+        unsafe_allow_html=True,
+    )
+
+    blur_source_result = st.session_state.get("result")
+    blur_original = st.session_state.get("upload_original")
+    if blur_source_result is None and blur_original is None:
+        st.info("Upload a photo in the Enhance tab first. You can then blur its background here.")
+    else:
+        source_options = ["Enhanced image"] if blur_source_result is not None else ["Uploaded original"]
+        if blur_original is not None and blur_source_result is not None:
+            source_options = ["Enhanced image", "Uploaded original"]
+        source_choice = st.radio(
+            "Choose the image to process",
+            source_options,
+            horizontal=True,
+            key="ai_bg_blur_source_choice",
+        )
+        blur_source = (
+            blur_source_result["after"]
+            if source_choice == "Enhanced image" and blur_source_result is not None
+            else blur_original
+        )
+        blur_signature = (
+            source_choice,
+            tuple(blur_source.size) if blur_source is not None else None,
+            st.session_state.get("source_key"),
+        )
+        if st.session_state.get("ai_bg_blur_signature") != blur_signature:
+            st.session_state.ai_bg_blur_signature = blur_signature
+            st.session_state.ai_bg_blur_result = None
+
+        intensity = st.slider(
+            "Background blur intensity",
+            min_value=0,
+            max_value=50,
+            value=22,
+            step=1,
+            help="0 = no blur, 10 = subtle, 22 = natural portrait blur, 35–50 = strong blur.",
+            key="ai_bg_blur_intensity",
+        )
+        st.caption("AI segmentation identifies the subject. Fine hair and complex edges may need a little manual review.")
+        if blur_source is not None:
+            c_before, c_after = st.columns(2, gap="large")
+            with c_before:
+                st.image(blur_source, caption=f"Source • {blur_source.width} × {blur_source.height}px", use_container_width=True)
+
+            if st.button("✨ Apply AI Background Blur", type="primary", use_container_width=True, key="apply_ai_bg_blur"):
+                try:
+                    from segmentation_engine import (
+                        apply_background_blur,
+                        download_seg_model,
+                        predict_subject_mask,
+                        seg_available,
+                    )
+                    if not seg_available():
+                        st.error("AI segmentation is unavailable. Install ONNX Runtime with: python -m pip install onnxruntime")
+                    else:
+                        progress = st.progress(0, text="Preparing AI background segmentation...")
+                        download_seg_model(progress=lambda p: progress.progress(min(0.35, float(p) * 0.35), text="Downloading compact AI segmentation model..."))
+                        progress.progress(0.45, text="Detecting the main subject...")
+                        rgb = np.asarray(blur_source.convert("RGB"), dtype=np.uint8)
+                        subject_mask = predict_subject_mask(rgb, edge_feather=4)
+                        progress.progress(0.75, text="Applying natural background blur...")
+                        blurred = apply_background_blur(rgb, subject_mask, blur_intensity=intensity)
+                        st.session_state.ai_bg_blur_result = Image.fromarray(blurred, mode="RGB")
+                        progress.progress(1.0, text="Background blur complete.")
+                        del rgb, subject_mask, blurred
+                        gc.collect()
+                except Exception as exc:
+                    st.error(f"Background blur could not be completed: {exc}")
+
+            blur_output = st.session_state.get("ai_bg_blur_result")
+            if blur_output is not None:
+                with c_after:
+                    st.image(blur_output, caption="AI Background Blur • Subject kept sharp", use_container_width=True)
+                st.download_button(
+                    "⬇️ Download blurred PNG",
+                    data=image_download_factory(blur_output, "PNG"),
+                    file_name=f"{Path(blur_source_result['name']).stem if source_choice == 'Enhanced image' and blur_source_result else 'nexora'}_background_blur.png",
+                    mime="image/png",
+                    type="primary",
+                    use_container_width=True,
+                    key="download_ai_bg_blur",
+                )
+        else:
+            st.info("Upload a photo in the Enhance tab to begin.")
+
