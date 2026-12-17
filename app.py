@@ -1306,7 +1306,10 @@ def _build_proc_signature(source_key, eff_scale, mode_override=None):
             source_key, selected_mode, int(ss.k_strength), round(eff_scale, 3),
             bool(ss.k_face), int(ss.k_face_light), int(ss.k_hl), int(ss.k_viv),
             int(ss.k_clar), bool(ss.k_ai), ss.k_ai_model,
-            ss.get("k_ultra_quality", "Laptop Optimized"),
+            (
+                ss.get("k_ultra_quality", "Laptop Optimized")
+                if selected_mode == config.ULTRA_CLARITY_MODE else None
+            ),
             ss.get("k_professional_quality", "Best Quality"), bool(ss.k_deblur),
             bool(ss.k_gfpgan), ss.k_face_model, int(ss.k_gfpgan_strength),
             int(ss.k_codeformer_fidelity),
