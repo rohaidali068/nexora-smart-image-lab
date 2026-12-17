@@ -1398,7 +1398,7 @@ def run_enhancement(
                     deblur=use_deblur,
                     progress=_prog,
                     face_protection_blend=(
-                        0.38 if is_professional and info.get("portrait") else None
+                        0.50 if is_professional and info.get("portrait") else None
                     ),
                     professional_optimization=is_professional,
                 )
