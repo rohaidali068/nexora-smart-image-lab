@@ -25,7 +25,7 @@ import config
 import database
 import edit_studio
 import theme
-from enhancement_engine import analyze_image, compare_image_quality, enhance_image, smart_ai_needed
+from enhancement_engine import analyze_image, compare_image_quality, enhance_image, smart_ai_needed, ultra_should_deblur
 from image_pipeline import (
     create_preview_image,
     create_processing_image,
@@ -38,6 +38,7 @@ try:
         FACE_MODELS,
         MODELS as AI_MODELS,
         ai_status,
+        available_memory_mb,
         codeformer_ready,
         deblur_ready,
         download_codeformer_model,
@@ -59,6 +60,9 @@ except Exception as e:
 
     def ml_available():
         return False
+
+    def available_memory_mb():
+        return None
 
     def deblur_ready():
         return False
@@ -409,6 +413,7 @@ DEFAULTS = {
     "k_clar": 68,
     "k_ai": True,
     "k_ai_model": DEFAULT_MODEL,
+    "k_ultra_quality": "Laptop Optimized",
     "k_professional_quality": "Best Quality",
     "k_deblur": False,
     "k_gfpgan": False,
@@ -1135,6 +1140,17 @@ with st.sidebar:
             "Uses the laptop-friendly Real-ESRGAN model, stronger source protection on faces, "
             "and NAFNet only for severe blur to reduce processing time."
         )
+    if st.session_state.k_mode == config.ULTRA_CLARITY_MODE:
+        st.selectbox(
+            "Ultra Clarity AI quality",
+            ["Laptop Optimized", "Higher Quality (slower)"],
+            key="k_ultra_quality",
+            help="Laptop Optimized uses the small fast model. Higher Quality uses the larger Real-ESRGAN model only when at least 2.2 GB RAM is available.",
+        )
+        st.caption(
+            "Ultra Clarity adds NAFNet AI deblurring for strongly blurred photos, "
+            "then runs Real-ESRGAN and a natural detail/colour finish. Face reconstruction stays off."
+        )
     st.toggle(
         "Optional face retouching",
         key="k_face",
@@ -1290,6 +1306,7 @@ def _build_proc_signature(source_key, eff_scale, mode_override=None):
             source_key, selected_mode, int(ss.k_strength), round(eff_scale, 3),
             bool(ss.k_face), int(ss.k_face_light), int(ss.k_hl), int(ss.k_viv),
             int(ss.k_clar), bool(ss.k_ai), ss.k_ai_model,
+            ss.get("k_ultra_quality", "Laptop Optimized"),
             ss.get("k_professional_quality", "Best Quality"), bool(ss.k_deblur),
             bool(ss.k_gfpgan), ss.k_face_model, int(ss.k_gfpgan_strength),
             int(ss.k_codeformer_fidelity),
@@ -1355,7 +1372,10 @@ def run_enhancement(
         # Run the expensive NAFNet pass only for genuinely severe blur; moderate
         # softness is handled by the laptop-friendly Real-ESRGAN model.
         severe_blur = bool(info.get("very_blurry")) or sharpness < 35.0
-        want_deblur = bool(use_ai and is_professional and severe_blur)
+        ultra_deblur = bool(is_ultra_clarity and use_ai and ultra_should_deblur(info))
+        want_deblur = bool(
+            use_ai and ((is_professional and severe_blur) or ultra_deblur)
+        )
         deblur_download_note = None
         if want_deblur and not deblur_ready():
             try:
@@ -1381,8 +1401,21 @@ def run_enhancement(
                 model = "Fast (recommended for laptops)"
                 if model not in AI_MODELS:
                     model = DEFAULT_MODEL
-            elif mode in (config.SMART_MODE, config.ULTRA_CLARITY_MODE):
-                # Smart and Ultra Clarity use the lightweight laptop model.
+            elif mode == config.ULTRA_CLARITY_MODE:
+                # Fast is the 8 GB default. The larger model is opt-in and
+                # automatically falls back when available RAM is insufficient.
+                requested_high_quality = ss.get("k_ultra_quality") == "Higher Quality (slower)"
+                free_ram_mb = available_memory_mb()
+                if requested_high_quality and free_ram_mb is not None and free_ram_mb >= 2200:
+                    model = "Best quality (very slow)"
+                else:
+                    model = DEFAULT_MODEL
+                    if requested_high_quality:
+                        deblur_download_note = (
+                            "Higher Quality AI was selected, but at least 2.2 GB free RAM "
+                            "could not be confirmed. Ultra Clarity safely used the laptop model."
+                        )
+            elif mode == config.SMART_MODE:
                 model = DEFAULT_MODEL
             else:
                 model = ss.k_ai_model
@@ -1412,7 +1445,10 @@ def run_enhancement(
                     face_protection_blend=(
                         0.30 if is_professional and info.get("portrait") else None
                     ),
-                    professional_optimization=is_professional,
+                    professional_optimization=(
+                        is_professional
+                        or (is_ultra_clarity and model == "Best quality (very slow)")
+                    ),
                 )
                 ai_meta_box["meta"] = meta
                 return out_bgr
@@ -1451,7 +1487,7 @@ def run_enhancement(
             missing_notes.append(ai_meta_result["deblur_note"])
         if want_gfp and not face_model_ready(ss.k_face_model):
             missing_notes.append(f"Face model ({ss.k_face_model}) is not installed yet — click Download in the sidebar.")
-        if (is_ultra or is_pro_ai or ss.k_ai) and not ml_available():
+        if (is_ultra or is_pro_ai or is_ultra_clarity or ss.k_ai) and not ml_available():
             missing_notes.append("ONNX Runtime is unavailable; used OpenCV engine instead.")
 
         _set_processing_progress(0.90, text="Checking enhanced image quality...")
