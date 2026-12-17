@@ -1452,6 +1452,9 @@ def run_enhancement(
                         is_professional
                         or (is_ultra_clarity and model == "Best quality (very slow)")
                     ),
+                    # Use fewer, moderately larger Fast-model tiles in Ultra only.
+                    # This reduces CPU call overhead on the user's 8 GB laptop.
+                    tile_size=384 if is_ultra_clarity and model == DEFAULT_MODEL else None,
                 )
                 ai_meta_box["meta"] = meta
                 return out_bgr
