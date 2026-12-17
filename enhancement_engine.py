@@ -782,12 +782,17 @@ def _upscale_classic(img, scale):
     return cur
 
 
-def _finish(bgr, scale, clarity, highlights, vividness, skin=None, ai_used=False):
+def _finish(
+    bgr, scale, clarity, highlights, vividness, skin=None,
+    ai_used=False, smart_mode=False
+):
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
     L = lab[:, :, 0].astype(np.float32)
     k = math.sqrt(max(float(scale), 1.0))
 
-    c_scale = 0.36 if ai_used else 0.72
+    # Smart AI gets a little more usable micro-contrast than the restrained
+    # generic AI finish, while skin masking keeps facial skin texture natural.
+    c_scale = (0.46 if smart_mode else 0.36) if ai_used else 0.72
     c = (float(np.clip(clarity, 0, 100)) / 100.0) * c_scale
 
     if c > 0.01:
@@ -1199,17 +1204,31 @@ def enhance_image(
     # Face reconstruction is not performed here, but AI super-resolution can
     # still synthesize or alter fine facial details; identity is not guaranteed.
     if ai_used:
-        bgr = _shadows_highlights(bgr, 0.18 + 0.15 * s, 0.10)
-        if mode == config.PROFESSIONAL_MODE:
-            bgr = _professional_color_detail(bgr, info, s)
-        else:
+        if mode == config.SMART_MODE:
+            # Smart Enhancement finishing: gently open dark midtones, retain
+            # highlight detail, and add restrained local contrast after AI.
+            # This brightens the photograph overall without bleaching skin.
+            if info.get("dark") or float(info.get("brightness", 128.0)) < 112.0:
+                bgr = _auto_brightness(bgr, target=132)
+            bgr = _shadows_highlights(bgr, 0.30 + 0.12 * s, 0.08)
+            bgr = _clahe(bgr, clip=0.42, grid=10)
+            bgr = _vibrance(bgr, 0.10 + 0.06 * s)
             bgr = _remini_color_detail(bgr, info, s)
+        else:
+            bgr = _shadows_highlights(bgr, 0.18 + 0.15 * s, 0.10)
+            if mode == config.PROFESSIONAL_MODE:
+                bgr = _professional_color_detail(bgr, info, s)
+            else:
+                bgr = _remini_color_detail(bgr, info, s)
 
     if is_fast:
         bgr = _finish(bgr, scale, clarity * 0.55, highlights, vividness, skin=None, ai_used=False)
     else:
         skin = _skin_mask(bgr) if face_fix else None
-        bgr = _finish(bgr, scale, clarity, highlights, vividness, skin=skin, ai_used=ai_used)
+        bgr = _finish(
+            bgr, scale, clarity, highlights, vividness,
+            skin=skin, ai_used=ai_used, smart_mode=(mode == config.SMART_MODE)
+        )
         if face_fix and face_light > 0:
             bgr = _face_light_after(bgr, face_light / 100.0, skin=skin)
 
