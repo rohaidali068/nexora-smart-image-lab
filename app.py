@@ -1068,7 +1068,7 @@ def build_viewer(before: Image.Image, after: Image.Image):
     max_w = int(min(1100, max(420, 740.0 * aw / max(1, ah))))
     html = (
         VIEWER_TEMPLATE
-        .replace("__AFTER__", to_data_uri(after, "JPEG", 95))
+        .replace("__AFTER__", to_data_uri(after, "PNG"))
         .replace("__BEFORE__", to_data_uri(before, "JPEG", 93))
         .replace("__AW__", str(aw))
         .replace("__AH__", str(ah))
