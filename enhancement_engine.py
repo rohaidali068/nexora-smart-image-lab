@@ -906,9 +906,12 @@ def _mode_smart(img, s, info, ai_will_run=False):
             del filtered
         if info.get("cast"):
             img = _gray_world(img, 0.35)
-        if info.get("dark"):
+        if info.get("dark") and not info.get("blown"):
             img = _auto_brightness(img, target=126)
             img = _shadows_highlights(img, 0.25, 0.10)
+        elif info.get("dark"):
+            # Preserve clipped highlights and lift shadows locally instead.
+            img = _shadows_highlights(img, 0.42, 0.30)
         return img
 
     noise_need = float(np.clip((info["noise"] - 2.0) / 6.0, 0, 1))
