@@ -1176,7 +1176,7 @@ with st.sidebar:
         "Enable Real-ESRGAN AI",
         key="k_ai",
         disabled=(not AI_READY) or fast_selected or professional_selected,
-        help="Enabled by default. Smart Auto and Portrait Enhancement skip AI on clean images; Ultra HD and Professional AI use it when enabled. Turn off for OpenCV-only processing.",
+        help="Enabled by default for AI modes. Smart Enhancement always uses the fast CPU pipeline; Ultra HD and Professional AI use neural models when enabled. Turn off for OpenCV-only processing.",
     )
     st.selectbox("AI model", list(AI_MODELS.keys()), key="k_ai_model", disabled=(not AI_READY) or fast_selected or professional_selected)
     if professional_selected:
@@ -1593,7 +1593,6 @@ with tab_enhance:
             full_scale = target_scale(st.session_state.k_size, w, h)
             mode = st.session_state.k_mode
             is_fast = mode == "Fast Enhancement"
-            will_smart_ai = False  # Smart Enhancement is CPU-only in the main app.
             will_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
             will_want_gfp = False if is_fast else bool(st.session_state.k_gfpgan)
             # Smart Enhancement stays on the fast CPU pipeline; only dedicated
