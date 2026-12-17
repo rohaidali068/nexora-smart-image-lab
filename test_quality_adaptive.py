@@ -4,16 +4,52 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from PIL import Image
 
+import config
 from enhancement_engine import (
     _build_quality_profile,
     _professional_adaptive_strength,
     _professional_color_detail,
+    analyze_image,
+    enhance_image,
 )
 from ml_engine import ml_upscale_detailed
 
 
 class ProfessionalAdaptiveProcessingTests(unittest.TestCase):
+    def test_smart_enhancement_refines_a_balanced_photo_without_loading_ai(self):
+        y, x = np.indices((96, 128))
+        pixels = np.stack(
+            (
+                70 + x // 3,
+                85 + y // 3,
+                105 + (x + y) // 6,
+            ),
+            axis=2,
+        ).clip(0, 255).astype(np.uint8)
+        source = Image.fromarray(pixels, mode="RGB")
+        info = analyze_image(source)
+
+        enhanced, report = enhance_image(
+            source,
+            mode=config.SMART_MODE,
+            strength=62,
+            scale=1.0,
+            info=info,
+            upscaler=None,
+        )
+
+        self.assertFalse(report["ai_used"])
+        self.assertEqual(enhanced.size, source.size)
+        self.assertGreater(
+            float(np.mean(np.abs(
+                np.asarray(enhanced, dtype=np.int16)
+                - np.asarray(source, dtype=np.int16)
+            ))),
+            0.05,
+        )
+
     def test_clean_image_uses_reduced_processing_strength(self):
         strength = _professional_adaptive_strength(
             {"quality_profile": {"issues": []}}, 0.82
