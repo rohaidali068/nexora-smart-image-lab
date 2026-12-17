@@ -1369,6 +1369,9 @@ def run_enhancement(
                 model = "Best quality (very slow)"
                 if model not in AI_MODELS:
                     model = DEFAULT_MODEL
+            elif mode == config.SMART_MODE:
+                # Smart Enhancement automatically prefers the laptop-friendly model.
+                model = DEFAULT_MODEL
             else:
                 model = ss.k_ai_model
             gfp_str = float(ss.k_gfpgan_strength) / 100.0
