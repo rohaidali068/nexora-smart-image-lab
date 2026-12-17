@@ -784,15 +784,23 @@ def _upscale_classic(img, scale):
 
 def _finish(
     bgr, scale, clarity, highlights, vividness, skin=None,
-    ai_used=False, smart_mode=False
+    ai_used=False, smart_mode=False, info=None
 ):
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
     L = lab[:, :, 0].astype(np.float32)
     k = math.sqrt(max(float(scale), 1.0))
 
-    # Smart AI gets a little more usable micro-contrast than the restrained
-    # generic AI finish, while skin masking keeps facial skin texture natural.
-    c_scale = (0.46 if smart_mode else 0.36) if ai_used else 0.72
+    # Adapt clarity to measured photo quality instead of applying one fixed amount.
+    info = info or {}
+    if smart_mode and ai_used:
+        c_scale = 0.46
+        if info.get("portrait"):
+            c_scale *= 0.90
+        if info.get("noisy"):
+            c_scale *= 0.78
+        c_scale *= 1.0 + 0.12 * float(np.clip(info.get("blur_need", 0.0), 0.0, 1.0))
+    else:
+        c_scale = 0.36 if ai_used else 0.72
     c = (float(np.clip(clarity, 0, 100)) / 100.0) * c_scale
 
     if c > 0.01:
@@ -822,7 +830,10 @@ def _finish(
         L = np.minimum(np.maximum(out, lo), hi)
         del detail, out, lo, hi
 
-    hl = (float(np.clip(highlights, 0, 100)) / 100.0) * (0.60 if ai_used else 0.85)
+    hl_scale = 0.60 if ai_used else 0.85
+    if smart_mode and info.get("blown"):
+        hl_scale *= 0.55
+    hl = (float(np.clip(highlights, 0, 100)) / 100.0) * hl_scale
     if hl > 0.01:
         t = np.clip(L / 255.0, 0.0, 1.0)
         L = L + 255.0 * hl * 0.13 * 4.0 * t * t * (1.0 - t)
@@ -1208,11 +1219,25 @@ def enhance_image(
             # Smart Enhancement finishing: gently open dark midtones, retain
             # highlight detail, and add restrained local contrast after AI.
             # This brightens the photograph overall without bleaching skin.
-            if info.get("dark") or float(info.get("brightness", 128.0)) < 112.0:
-                bgr = _auto_brightness(bgr, target=132)
-            bgr = _shadows_highlights(bgr, 0.30 + 0.12 * s, 0.08)
-            bgr = _clahe(bgr, clip=0.42, grid=10)
-            bgr = _vibrance(bgr, 0.10 + 0.06 * s)
+            brightness = float(info.get("brightness", 128.0))
+            if info.get("dark") or brightness < 112.0:
+                # Lift dark photos without applying a blanket whitening pass.
+                target = 128 if brightness < 88.0 else 124
+                bgr = _auto_brightness(bgr, target=target)
+            shadow_amount = 0.34 if info.get("dark") else 0.22
+            highlight_amount = 0.035 if info.get("blown") else 0.075
+            bgr = _shadows_highlights(
+                bgr, shadow_amount + 0.08 * s, highlight_amount
+            )
+            # Reduce local contrast on portraits and grainy photos.
+            clahe_clip = 0.30 if (info.get("portrait") or info.get("noisy")) else 0.42
+            bgr = _clahe(bgr, clip=clahe_clip, grid=10)
+            color_amount = 0.08 + 0.08 * s
+            if info.get("dull"):
+                color_amount += 0.04
+            if info.get("portrait"):
+                color_amount *= 0.82
+            bgr = _vibrance(bgr, color_amount)
             bgr = _remini_color_detail(bgr, info, s)
         else:
             bgr = _shadows_highlights(bgr, 0.18 + 0.15 * s, 0.10)
@@ -1227,7 +1252,8 @@ def enhance_image(
         skin = _skin_mask(bgr) if face_fix else None
         bgr = _finish(
             bgr, scale, clarity, highlights, vividness,
-            skin=skin, ai_used=ai_used, smart_mode=(mode == config.SMART_MODE)
+            skin=skin, ai_used=ai_used, smart_mode=(mode == config.SMART_MODE),
+            info=info,
         )
         if face_fix and face_light > 0:
             bgr = _face_light_after(bgr, face_light / 100.0, skin=skin)
