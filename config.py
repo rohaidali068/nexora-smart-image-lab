@@ -57,7 +57,7 @@ PROFESSIONAL_MODE = "Professional AI"
 # Exactly two modes are shown in the main Enhance interface.
 MAIN_MODES = {
     SMART_MODE: "Fast automatic correction for lighting, colour, noise and mild softness. Target: about 8 seconds.",
-    PROFESSIONAL_MODE: "Advanced AI restoration: NAFNet deblurring when blur is detected, followed by Real-ESRGAN super-resolution and natural finishing. Target: about 5 minutes depending on image size and CPU.",
+    PROFESSIONAL_MODE: "Laptop-optimized AI upscaling with natural face protection; NAFNet is reserved for severe blur. Target: around 90 seconds on supported laptop-sized images; actual time depends on image size and CPU.",
 }
 
 # Retain legacy mode descriptions for internal compatibility and existing tests.
