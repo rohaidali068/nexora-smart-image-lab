@@ -1237,7 +1237,7 @@ def ml_upscale_detailed(
     if deblur:
         if deblur_ready():
             try:
-                work = ai_deblur(work, strength=0.82, progress=progress, cancel_check=cancel_check)
+                work = ai_deblur(work, strength=0.88, progress=progress, cancel_check=cancel_check)
                 deblur_used = True
             except Exception as exc:
                 # A deblur-model issue must not cancel the entire restoration.
