@@ -10,6 +10,7 @@ import config
 from enhancement_engine import (
     _build_quality_profile,
     _professional_adaptive_strength,
+    smart_ai_needed,
     _professional_color_detail,
     analyze_image,
     enhance_image,
@@ -18,6 +19,12 @@ from ml_engine import ml_upscale_detailed
 
 
 class ProfessionalAdaptiveProcessingTests(unittest.TestCase):
+    def test_smart_ai_gate_selects_only_real_detail_loss(self):
+        self.assertTrue(smart_ai_needed({"sharp": 80, "blurry": True, "mp": 1.2}))
+        self.assertTrue(smart_ai_needed({"sharp": 180, "low_res": True, "mp": 0.5}))
+        self.assertTrue(smart_ai_needed({"sharp": 180, "compressed": True, "compression": 1.4}))
+        self.assertFalse(smart_ai_needed({"sharp": 220, "mp": 3.0, "compressed": False}))
+
     def test_smart_enhancement_refines_a_balanced_photo_without_loading_ai(self):
         y, x = np.indices((96, 128))
         pixels = np.stack(
