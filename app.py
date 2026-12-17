@@ -1127,9 +1127,8 @@ with st.sidebar:
     fast_selected = st.session_state.k_mode == "Fast Enhancement"
     professional_selected = st.session_state.k_mode == config.PROFESSIONAL_MODE
     if professional_selected:
-        # Professional AI always uses the higher-quality model. The lightweight
-        # profile remains available internally for diagnostics, not as a third UI choice.
-        st.session_state.k_professional_quality = "Best Quality"
+        # Professional AI uses the laptop-optimized model and natural face protection.
+        st.session_state.k_professional_quality = "Laptop Optimized"
         st.caption(
             "Uses the laptop-friendly Real-ESRGAN model, stronger source protection on faces, "
             "and NAFNet only for severe blur to reduce processing time."
