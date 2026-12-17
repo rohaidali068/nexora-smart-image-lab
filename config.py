@@ -58,7 +58,7 @@ PROFESSIONAL_MODE = "Professional AI"
 # Exactly two modes are shown in the main Enhance interface.
 MAIN_MODES = {
     SMART_MODE: "Remini-style adaptive enhancement: fast AI detail recovery for blurry, low-resolution or compressed photos; clean images use the quick CPU pipeline. Processing time depends on image size and laptop CPU.",
-    ULTRA_CLARITY_MODE: "Multi-stage restoration: optional NAFNet AI deblurring for very soft images, Real-ESRGAN AI super-resolution, then natural detail and colour finishing. Laptop model is the default; higher quality is optional when RAM allows.",
+    ULTRA_CLARITY_MODE: "Fast laptop-first AI restoration: Real-ESRGAN super-resolution on every run, with NAFNet AI deblurring reserved for severely blurred photos to avoid unnecessary CPU time. Optional higher-quality upscaling remains available.",
     PROFESSIONAL_MODE: "Laptop-optimized AI upscaling with natural face protection; NAFNet is reserved for severe blur. Target: around 90 seconds on supported laptop-sized images; actual time depends on image size and CPU.",
 }
 
