@@ -260,11 +260,14 @@ class UltraClarityPipelineSelectionTests(unittest.TestCase):
     def test_ultra_deblur_triggers_for_very_blurry_images(self):
         self.assertTrue(ultra_should_deblur({"very_blurry": True, "sharp": 140}))
 
-    def test_ultra_deblur_triggers_for_low_sharpness(self):
-        self.assertTrue(ultra_should_deblur({"sharp": 60, "blur_need": 0.2}))
+    def test_ultra_deblur_skips_moderate_softness_for_speed(self):
+        self.assertFalse(ultra_should_deblur({"sharp": 60, "blur_need": 0.2}))
 
-    def test_ultra_deblur_triggers_for_high_blur_need(self):
-        self.assertTrue(ultra_should_deblur({"sharp": 120, "blur_need": 0.75}))
+    def test_ultra_deblur_skips_borderline_blur_for_speed(self):
+        self.assertFalse(ultra_should_deblur({"sharp": 50, "blur_need": 0.75}))
+
+    def test_ultra_deblur_triggers_only_for_severe_blur_threshold(self):
+        self.assertTrue(ultra_should_deblur({"sharp": 30, "blur_need": 0.9}))
 
     def test_ultra_deblur_skips_clear_images(self):
         self.assertFalse(ultra_should_deblur({"sharp": 180, "blur_need": 0.2}))
