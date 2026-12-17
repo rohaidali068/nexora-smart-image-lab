@@ -1223,6 +1223,7 @@ def ml_upscale_detailed(
     cancel_check=None,
     face_protection_blend=None,
     professional_optimization=False,
+    tile_size=None,
 ):
     """
     Stage 1: Optional NAFNet Deblur -> Real-ESRGAN Super-Resolution
@@ -1279,10 +1280,19 @@ def ml_upscale_detailed(
     # Adaptive tile sizing, rather than whole-image downscaling, controls the
     # model's per-inference memory footprint.
     src = work
+    if tile_size is not None:
+        if isinstance(tile_size, bool) or not isinstance(tile_size, (int, np.integer)):
+            raise ValueError("tile_size must be an integer between 64 and 512.")
+        if not 64 <= int(tile_size) <= 512:
+            raise ValueError("tile_size must be an integer between 64 and 512.")
+        selected_tile = int(tile_size)
+    else:
+        selected_tile = info["tile"]
+
     ai = _run_tiled(
         session,
         src,
-        info["tile"],
+        selected_tile,
         info["pad"],
         progress=progress,
         cancel_check=cancel_check,
