@@ -391,7 +391,6 @@ if "initialized" not in st.session_state:
     st.session_state.source_key = None
     st.session_state.analysis = None
     st.session_state.proc_sig = None
-    st.session_state.comparison_result = None
 
 # Cached, bounded derivatives of the current upload. These avoid repeating
 # preview and processing resizes on every Streamlit rerun.
@@ -1282,7 +1281,7 @@ tab_enhance, tab_studio, tab_about, tab_history = st.tabs(
 # ----------------------------------------------------------------------
 def _build_proc_signature(source_key, eff_scale, mode_override=None):
     ss = st.session_state
-    selected_mode = mode_override or ss.k_mode
+        mode = ss.k_mode
     return json.dumps(
         [
             source_key, selected_mode, int(ss.k_strength), round(eff_scale, 3),
@@ -1299,14 +1298,13 @@ def _build_proc_signature(source_key, eff_scale, mode_override=None):
 def run_enhancement(
     processing_image, original, info, processing_scale, full_scale, name, source_key,
     mode_override=None,
-    comparison_preview=False,
 ):
     ss = st.session_state
     overlay_slot.markdown(loading_html(), unsafe_allow_html=True)
     _set_processing_progress(0.03, text="Starting NEXORA image processing...")
 
     try:
-        mode = mode_override or ss.k_mode
+        mode = ss.k_mode
         is_fast = mode == "Fast Enhancement"
         is_ultra = mode == "Ultra HD Enhancement"
         is_pro_ai = mode == "Professional AI Restoration"
@@ -1331,16 +1329,8 @@ def run_enhancement(
             )
         )
 
-        # Comparison preview is intentionally bounded for laptop responsiveness:
-        # it uses a 640px source, the lightweight ONNX model, 1x output, and no
-        # separate NAFNet pass. Full-quality Professional AI remains unchanged.
-        eff_scale = (
-            1.0 if comparison_preview
-            else (
-                full_scale if is_professional
-                else processing_scale
-            )
-        )
+        eff_scale = full_scale if is_professional else processing_scale
+        sig = _build_proc_signature(source_key, eff_scale, mode_override=mode)
         sig = _build_proc_signature(source_key, eff_scale, mode_override=mode)
         if ss.get("result") is not None and ss.get("proc_sig") == sig:
             return True, None
@@ -1353,7 +1343,7 @@ def run_enhancement(
         sharpness = float(info.get("sharp", 999.0) or 999.0)
         blur_detected = bool(info.get("blurry")) or sharpness < 60.0
         want_deblur = bool(
-            use_ai and is_professional and blur_detected and not comparison_preview
+            use_ai and is_professional and blur_detected
         )
         deblur_download_note = None
         if want_deblur and not deblur_ready():
@@ -1377,10 +1367,7 @@ def run_enhancement(
         upscaler = None
         if use_ai:
             if is_professional:
-                model = (
-                    DEFAULT_MODEL if comparison_preview
-                    else "Best quality (very slow)"
-                )
+                model = "Best quality (very slow)"
                 if model not in AI_MODELS:
                     model = DEFAULT_MODEL
             else:
@@ -1422,7 +1409,7 @@ def run_enhancement(
 
         t0 = time.time()
         enhance_input = (
-            processing_image if (comparison_preview or not is_professional)
+            processing_image if not is_professional
             else (original if use_ai else processing_image)
         )
         enhanced, report = enhance_image(
@@ -1457,15 +1444,12 @@ def run_enhancement(
         after_info = analyze_image(enhanced)
         quality_evaluation = (
             compare_image_quality(original, enhanced)
-            if is_professional and not comparison_preview else None
+            if is_professional else None
         )
-        viewer_html, viewer_h = (
-            ("", 0) if comparison_preview
-            else build_viewer(original, enhanced)
-        )
-        _set_processing_progress(0.97, text="Finalizing comparison preview...")
-        if not comparison_preview:
-            save_result(name, original, enhanced, mode, eff_scale)
+        viewer_html, viewer_h = build_viewer(original, enhanced)
+        _set_processing_progress(0.97, text="Finalizing enhanced image...")
+        save_result(name, original, enhanced, mode, eff_scale)
+
         ss.result = {
             "before": original,
             "after": enhanced,
@@ -1497,58 +1481,6 @@ def run_enhancement(
         overlay_slot.empty()
 
 
-def run_three_way_comparison(processing_image, original, info, processing_scale, full_scale, name, source_key):
-    """Create a fast, bounded comparison preview; full-quality processing is separate."""
-    ss = st.session_state
-    outputs = {}
-    # Keep the comparison responsive on CPU-only laptops. This is a preview,
-    # not the full-resolution export path.
-    preview = original.copy()
-    preview.thumbnail((640, 640), Image.Resampling.LANCZOS)
-    preview_info = analyze_image(preview)
-    try:
-        for mode in (config.SMART_MODE, config.PROFESSIONAL_MODE):
-            ss.result = None
-            ss.proc_sig = None
-            ok, error = run_enhancement(
-                preview, preview, preview_info,
-                1.0, 1.0, name, source_key,
-                mode_override=mode,
-                comparison_preview=True,
-            )
-            if not ok:
-                raise RuntimeError(f"{mode} failed: {error}")
-            result = ss.result
-            if result is None:
-                raise RuntimeError(f"{mode} completed without returning an image.")
-            outputs[mode] = {
-                "image": result["after"],
-                "seconds": result["secs"],
-                "preview_only": True,
-                "ai_used": bool(result.get("report", {}).get("ai_used")),
-                "ai_meta": result.get("ai_meta"),
-                "missing_notes": list(result.get("missing_notes", [])),
-            }
-            ss.result = None
-            ss.proc_sig = None
-            gc.collect()
-        ss.comparison_result = {
-            "original": original,
-            "smart": outputs[config.SMART_MODE],
-            "professional": outputs[config.PROFESSIONAL_MODE],
-            "name": name,
-            "source_key": source_key,
-        }
-        return True, None
-    except Exception as exc:
-        ss.comparison_result = None
-        return False, str(exc)
-    finally:
-        ss.result = None
-        ss.proc_sig = None
-        gc.collect()
-
-
 with tab_enhance:
     st.markdown(
         '<div class="nx-workflow">'
@@ -1571,7 +1503,6 @@ with tab_enhance:
         st.session_state.upload_processing = None
         st.session_state.upload_derivatives_key = None
         st.session_state.result = None
-        st.session_state.comparison_result = None
         st.session_state.source_key = None
         st.session_state.analysis = None
         st.session_state.proc_sig = None
@@ -1585,7 +1516,6 @@ with tab_enhance:
         st.session_state.upload_processing = None
         st.session_state.upload_derivatives_key = None
         st.session_state.result = None
-        st.session_state.comparison_result = None
         st.session_state.source_key = None
         st.session_state.analysis = None
         st.session_state.proc_sig = None
@@ -1604,7 +1534,6 @@ with tab_enhance:
             st.session_state.upload_processing = None
             st.session_state.upload_derivatives_key = None
             st.session_state.result = None
-            st.session_state.comparison_result = None
             st.session_state.analysis = None
             st.session_state.proc_sig = None
 
@@ -1685,33 +1614,13 @@ with tab_enhance:
                     st.caption(f"Target output: **{out_w} × {out_h}px** • Mode: **{st.session_state.k_mode}**")
                     if info.get("portrait") and info.get("blurry") and not st.session_state.k_gfpgan:
                         st.info("💡 Blurry face detected. Face reconstruction is OFF by default. AI upscaling can still synthesize small facial details; GFPGAN / CodeFormer may change facial appearance.")
-                    b1, b2, b3 = st.columns(3)
+                    b1, b2 = st.columns(2)
                     with b1:
                         st.button("🎯 Use recommended settings", on_click=apply_recommended, use_container_width=True)
                     with b2:
                         go = st.button("✨ Enhance Image", type="primary", use_container_width=True)
-                    with b3:
-                        compare_go = st.button(
-                            "🖼️ Create 3-way comparison",
-                            help="Creates a quick 640px comparison preview using the lightweight AI model. Use Enhance Image for full-quality output.",
-                            use_container_width=True,
-                        )
-
-                if compare_go:
-                    with st.spinner("Creating quick comparison preview (640px). Full-quality enhancement remains available separately..."):
-                        ok, err = run_three_way_comparison(
-                            processing_image, original, info,
-                            processing_scale, full_scale, uploaded.name, key
-                        )
-                    if ok:
-                        st.rerun()
-                    else:
-                        st.error(_processing_error_message(err))
-                        with st.expander("Technical details (for troubleshooting)"):
-                            st.code(str(err)[:3000])
 
                 if go:
-                    st.session_state.comparison_result = None
                     ok, err = run_enhancement(
                         processing_image, original, info,
                         processing_scale, full_scale, uploaded.name, key
@@ -1722,51 +1631,6 @@ with tab_enhance:
                         st.error(_processing_error_message(err))
                         with st.expander("Technical details (for troubleshooting)"):
                             st.code(str(err)[:3000])
-
-            comparison = st.session_state.get("comparison_result")
-            if comparison is not None:
-                st.markdown("### NEXORA — Real 3-Way Enhancement Comparison")
-                st.caption("Real NEXORA processing outputs at preview resolution (maximum 640px). For full-resolution quality, use Enhance Image with Professional AI.")
-                c_original, c_smart, c_prof = st.columns(3, gap="small")
-                with c_original:
-                    st.image(create_preview_image(comparison["original"]), use_container_width=True)
-                    st.markdown("**Original Image**")
-                    st.caption(f'{comparison["original"].width} × {comparison["original"].height}px')
-                with c_smart:
-                    st.image(create_preview_image(comparison["smart"]["image"]), use_container_width=True)
-                    st.markdown("**NEXORA Smart Enhancement**")
-                    st.caption(f'{comparison["smart"]["seconds"]:.1f}s • Fast preview')
-                with c_prof:
-                    st.image(create_preview_image(comparison["professional"]["image"]), use_container_width=True)
-                    st.markdown("**NEXORA Professional AI**")
-                    prof_label = "AI model used" if comparison["professional"]["ai_used"] else "AI unavailable — fallback used"
-                    st.caption(f'{comparison["professional"]["seconds"]:.1f}s • {prof_label} • 640px preview')
-                if not comparison["professional"]["ai_used"]:
-                    st.warning("Professional AI did not use an AI model in this run. Its panel is an OpenCV fallback, not an AI result. Check the AI model status in the sidebar.")
-                st.info("This quick comparison is a low-resolution preview and is not intended for final downloads. Run the normal Enhance Image action for the full-quality result.")
-                for note in comparison["professional"].get("missing_notes", []):
-                    st.warning(note)
-                dsmart, dprof = st.columns(2)
-                stem = Path(comparison["name"]).stem
-                with dsmart:
-                    st.download_button(
-                        "⬇️ Download Smart Enhancement",
-                        data=image_download_factory(comparison["smart"]["image"], "PNG"),
-                        file_name=f"{stem}_nexora_smart.png",
-                        mime="image/png",
-                        use_container_width=True,
-                    )
-                with dprof:
-                    st.download_button(
-                        "⬇️ Download Professional AI",
-                        data=image_download_factory(comparison["professional"]["image"], "PNG"),
-                        file_name=f"{stem}_nexora_professional.png",
-                        mime="image/png",
-                        use_container_width=True,
-                    )
-                if st.button("🔄 Clear comparison / try again", key="clear_three_way_comparison"):
-                    st.session_state.comparison_result = None
-                    st.rerun()
 
             res = st.session_state.result
             if res is not None:
