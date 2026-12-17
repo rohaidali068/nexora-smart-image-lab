@@ -1131,6 +1131,18 @@ def _professional_color_detail(img, info, strength):
     return _unsharp(img, detail, 1.0)
 
 
+def _ultra_clarity_preclean(img, info):
+    """Light edge-preserving cleanup for noisy/compressed Ultra Clarity inputs."""
+    info = info or {}
+    noise = float(np.clip(info.get("noise", 0.0) or 0.0, 0.0, 30.0))
+    if not (info.get("noisy") or info.get("compressed") or noise >= 5.0):
+        return img
+    # A small bilateral pass suppresses block/grain noise while retaining strong
+    # edges; intentionally avoid heavy non-local means on laptop CPUs.
+    sigma_color = float(np.clip(9.0 + noise * 0.65, 10.0, 25.0))
+    return cv2.bilateralFilter(img, d=5, sigmaColor=sigma_color, sigmaSpace=4)
+
+
 def _ultra_clarity_finish(img, info, strength):
     """Natural high-clarity finish used only by Ultra Clarity after AI upscaling."""
     info = info or {}
@@ -1382,6 +1394,9 @@ def enhance_image(
         if mode in (config.SMART_MODE, config.ULTRA_CLARITY_MODE) and upscaler is not None
         else None
     )
+    if mode == config.ULTRA_CLARITY_MODE:
+        bgr = _ultra_clarity_preclean(bgr, info)
+
     if not is_fast and upscaler is not None:
         try:
             bgr = upscaler(bgr, float(scale))
