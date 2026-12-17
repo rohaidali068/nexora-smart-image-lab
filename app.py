@@ -1310,13 +1310,14 @@ def run_enhancement(
         mode = mode_override or ss.k_mode
         is_fast = mode == "Fast Enhancement"
         is_ultra = mode == "Ultra HD Enhancement"
+        is_ultra_clarity = mode == config.ULTRA_CLARITY_MODE
         is_pro_ai = mode == "Professional AI Restoration"
         is_professional = mode == config.PROFESSIONAL_MODE
         # Remini-style Smart Enhancement uses the laptop-friendly AI model
         # only when analysis detects blur, low resolution, or compression.
         # Clean photos stay on the fast OpenCV path.
         is_smart_ai = (
-            mode == config.SMART_MODE
+            mode in (config.SMART_MODE, config.ULTRA_CLARITY_MODE)
             and bool(ss.get("k_ai", True))
             and smart_ai_needed(info)
         )
@@ -1324,7 +1325,7 @@ def run_enhancement(
 
         # Professional Enhancement never runs face reconstruction; its Stage 1
         # face-region protection is the identity-safety path for this mode.
-        want_gfp = False if (is_fast or is_professional or mode == config.SMART_MODE) else bool(ss.k_gfpgan)
+        want_gfp = False if (is_fast or is_professional or mode in (config.SMART_MODE, config.ULTRA_CLARITY_MODE)) else bool(ss.k_gfpgan)
         use_gfp = want_gfp and face_model_ready(ss.k_face_model)
 
         # Smart Enhancement invokes AI selectively for genuine detail-loss
@@ -1335,6 +1336,7 @@ def run_enhancement(
             and (
                 is_professional
                 or is_smart_ai
+                or (is_ultra_clarity and ss.get("k_ai", True))
                 or ((is_ultra or is_pro_ai) and ss.get("k_ai", True))
             )
         )
@@ -1379,8 +1381,8 @@ def run_enhancement(
                 model = "Fast (recommended for laptops)"
                 if model not in AI_MODELS:
                     model = DEFAULT_MODEL
-            elif mode == config.SMART_MODE:
-                # Smart Enhancement always selects the lightweight laptop model.
+            elif mode in (config.SMART_MODE, config.ULTRA_CLARITY_MODE):
+                # Smart and Ultra Clarity use the lightweight laptop model.
                 model = DEFAULT_MODEL
             else:
                 model = ss.k_ai_model
@@ -1609,6 +1611,7 @@ with tab_enhance:
                 ml_available()
                 and (
                     mode == config.PROFESSIONAL_MODE
+                    or (mode == config.ULTRA_CLARITY_MODE and st.session_state.get("k_ai", True))
                     or ((mode in ("Ultra HD Enhancement", "Professional AI Restoration"))
                         and st.session_state.get("k_ai", True))
                 )
