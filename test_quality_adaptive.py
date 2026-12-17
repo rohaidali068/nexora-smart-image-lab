@@ -336,3 +336,42 @@ class UltraClaritySpeedTests(unittest.TestCase):
         with patch("ml_engine._get_session", return_value=object()):
             with self.assertRaises(ValueError):
                 ml_upscale_detailed(source, scale=1.0, tile_size=32)
+
+
+class UltraClarityControlsTests(unittest.TestCase):
+    def test_ultra_preclean_is_noop_for_clean_image(self):
+        from enhancement_engine import _ultra_clarity_preclean
+
+        image = np.random.default_rng(8).integers(0, 256, (32, 40, 3), dtype=np.uint8)
+        result = _ultra_clarity_preclean(
+            image, {"noise": 1.0, "noisy": False, "compressed": False}
+        )
+        np.testing.assert_array_equal(result, image)
+
+    def test_ultra_preclean_reduces_variation_without_changing_dimensions(self):
+        from enhancement_engine import _ultra_clarity_preclean
+
+        rng = np.random.default_rng(9)
+        image = np.clip(
+            120 + rng.normal(0, 9, (48, 64, 3)), 0, 255
+        ).astype(np.uint8)
+        result = _ultra_clarity_preclean(
+            image, {"noise": 12.0, "noisy": True, "compressed": False}
+        )
+        self.assertEqual(result.shape, image.shape)
+        self.assertEqual(result.dtype, np.uint8)
+        self.assertLess(float(result.std()), float(image.std()))
+
+    def test_ai_blend_strength_override_is_applied(self):
+        source = np.full((8, 8, 3), 80, dtype=np.uint8)
+        restored = np.full_like(source, 180)
+        with patch("ml_engine._get_session", return_value=object()), patch(
+            "ml_engine._run_tiled", return_value=restored.copy()
+        ), patch(
+            "ml_engine._build_face_protection_mask", return_value=(None, 0)
+        ):
+            output, metadata = ml_upscale_detailed(
+                source, scale=1.0, ai_blend_strength=0.60
+            )
+        self.assertEqual(output.shape, source.shape)
+        self.assertTrue(np.all(output == 140))
