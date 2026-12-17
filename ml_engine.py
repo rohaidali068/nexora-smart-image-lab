@@ -1224,6 +1224,7 @@ def ml_upscale_detailed(
     face_protection_blend=None,
     professional_optimization=False,
     tile_size=None,
+    ai_blend_strength=None,
 ):
     """
     Stage 1: Optional NAFNet Deblur -> Real-ESRGAN Super-Resolution
@@ -1314,7 +1315,11 @@ def ml_upscale_detailed(
             else cv2.INTER_LANCZOS4
         )
         base = cv2.resize(work, target, interpolation=interpolation)
-    blend_strength = _adaptive_ai_blend_strength(work)
+    blend_strength = (
+        _adaptive_ai_blend_strength(work)
+        if ai_blend_strength is None
+        else float(np.clip(ai_blend_strength, 0.45, 0.96))
+    )
 
     # Protect facial identity cues during ordinary Stage 1 enhancement. Detection
     # runs on the original input, never on AI-generated pixels; when no face is
