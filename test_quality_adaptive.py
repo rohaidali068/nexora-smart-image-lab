@@ -12,6 +12,7 @@ from enhancement_engine import (
     _build_quality_profile,
     _professional_adaptive_strength,
     smart_ai_needed,
+    ultra_should_deblur,
     _professional_color_detail,
     _restore_source_texture,
     analyze_image,
@@ -252,3 +253,18 @@ class ProfessionalFaceProtectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class UltraClarityPipelineSelectionTests(unittest.TestCase):
+    def test_ultra_deblur_triggers_for_very_blurry_images(self):
+        self.assertTrue(ultra_should_deblur({"very_blurry": True, "sharp": 140}))
+
+    def test_ultra_deblur_triggers_for_low_sharpness(self):
+        self.assertTrue(ultra_should_deblur({"sharp": 60, "blur_need": 0.2}))
+
+    def test_ultra_deblur_triggers_for_high_blur_need(self):
+        self.assertTrue(ultra_should_deblur({"sharp": 120, "blur_need": 0.75}))
+
+    def test_ultra_deblur_skips_clear_images(self):
+        self.assertFalse(ultra_should_deblur({"sharp": 180, "blur_need": 0.2}))
