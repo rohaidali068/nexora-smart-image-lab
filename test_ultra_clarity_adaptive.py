@@ -42,6 +42,25 @@ class UltraClarityAdaptiveDetailTests(unittest.TestCase):
         after = cv2.cvtColor(after_image, cv2.COLOR_BGR2LAB)
         np.testing.assert_allclose(after[:, :, 1:], before[:, :, 1:], atol=2)
 
+    def test_final_sharpening_has_bounded_luminance_change(self):
+        import cv2
+        import numpy as np
+        from enhancement_engine import _ultra_luma_sharpen
+
+        rng = np.random.default_rng(7)
+        image = rng.integers(40, 216, size=(64, 64, 3), dtype=np.uint8)
+        before = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.int16)
+        result = _ultra_luma_sharpen(image, 0.32, 0.72, noise_sigma=8.0)
+        after = cv2.cvtColor(result, cv2.COLOR_BGR2LAB)[:, :, 0].astype(np.int16)
+        self.assertLessEqual(int(np.max(np.abs(after - before))), 5)
+
+    def test_zero_sharpening_returns_original_array(self):
+        import numpy as np
+        from enhancement_engine import _ultra_luma_sharpen
+
+        image = np.full((12, 12, 3), 127, dtype=np.uint8)
+        self.assertIs(_ultra_luma_sharpen(image, 0.0), image)
+
     def test_missing_quality_metadata_uses_safe_defaults(self):
         values = _ultra_clarity_detail_profile({}, 0.75)
         self.assertEqual(len(values), 3)
