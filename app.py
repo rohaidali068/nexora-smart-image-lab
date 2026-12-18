@@ -1360,14 +1360,10 @@ def run_enhancement(
         is_ultra_clarity = mode == config.ULTRA_CLARITY_MODE
         is_pro_ai = mode == "Professional AI Restoration"
         is_professional = mode == config.PROFESSIONAL_MODE
-        # Remini-style Smart Enhancement uses the laptop-friendly AI model
-        # only when analysis detects blur, low resolution, or compression.
-        # Clean photos stay on the fast OpenCV path.
-        is_smart_ai = (
-            mode in (config.SMART_MODE, config.ULTRA_CLARITY_MODE)
-            and bool(ss.get("k_ai", True))
-            and smart_ai_needed(info)
-        )
+        # Smart Auto stays on its fast OpenCV path. It borrows a lightweight
+        # natural-detail finish from Ultra Clarity, but never loads an ONNX model.
+        # Heavy neural restoration remains exclusive to Ultra/Professional modes.
+        is_smart_ai = False
         is_portrait_ai = (mode == "Portrait Enhancement") and smart_ai_needed(info)
 
         # Professional Enhancement never runs face reconstruction; its Stage 1
