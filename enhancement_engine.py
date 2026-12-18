@@ -1201,6 +1201,46 @@ def _ultra_clarity_finish(img, info, strength):
     return _unsharp(img, final_sharp, 0.72)
 
 
+def _smart_clarity_finish(img, info, strength):
+    """Fast, restrained Ultra-inspired detail finish for Smart Auto (OpenCV only)."""
+    info = info or {}
+    s = float(np.clip(strength, 0.0, 1.0))
+
+    # Recover midtone visibility without lifting already-bright or clipped areas.
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    median_luma = float(np.median(gray))
+    highlight_clip = float((gray >= 250).mean())
+    if median_luma < 108.0 and highlight_clip < 0.025:
+        img = _shadows_highlights(img, 0.14 + 0.08 * s, 0.08)
+    elif median_luma > 168.0 or highlight_clip >= 0.025:
+        img = _shadows_highlights(img, 0.06, 0.16)
+
+    # Thresholded luminance detail adds definition without strongly amplifying grain.
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    luminance = lab[:, :, 0].astype(np.float32)
+    base = cv2.GaussianBlur(luminance, (0, 0), 1.05)
+    residual = luminance - base
+    noise = float(np.clip(info.get("noise", 0.0) or 0.0, 0.0, 24.0))
+    threshold = max(1.2, noise * 0.45)
+    detail = np.sign(residual) * np.maximum(np.abs(residual) - threshold, 0.0)
+    amount = 0.42 + 0.20 * s
+    if info.get("portrait"):
+        amount *= 0.78
+    if info.get("noisy"):
+        amount *= 0.62
+    luminance = np.clip(
+        luminance + np.clip(detail, -9.0, 9.0) * amount, 0.0, 255.0
+    )
+    lab[:, :, 0] = luminance.astype(np.uint8)
+    img = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+    edge_amount = 0.10 + 0.06 * s
+    if info.get("portrait"):
+        edge_amount *= 0.78
+    if info.get("noisy"):
+        edge_amount *= 0.65
+    return _unsharp(img, edge_amount, 0.85)
+
+
 def _mode_ai_fallback(img, s, info, mode):
     """Apply natural local restoration when a requested AI model fails at runtime."""
     info = info or {}
@@ -1491,6 +1531,10 @@ def enhance_image(
         )
         if face_fix and face_light > 0:
             bgr = _face_light_after(bgr, face_light / 100.0, skin=skin)
+
+    # Smart Auto gets a lightweight Ultra-inspired clarity pass without AI inference.
+    if mode == config.SMART_MODE:
+        bgr = _smart_clarity_finish(bgr, info, s)
 
     out = _cv_to_pil(bgr)
     report = {
