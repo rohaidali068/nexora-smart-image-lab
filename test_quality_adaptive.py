@@ -330,6 +330,29 @@ class UltraClarityFinishTests(unittest.TestCase):
         self.assertTrue(np.isfinite(result).all())
         self.assertGreater(float(result.mean()), float(source.mean()))
 
+    def test_ultra_finish_recovers_fine_and_mid_scale_edges(self):
+        from enhancement_engine import _ultra_clarity_finish
+
+        source = np.zeros((96, 128, 3), dtype=np.uint8)
+        source[:, 32:64] = 120
+        source[:, 64:96] = 190
+        source[:, 96:] = 235
+        softened = cv2.GaussianBlur(source, (0, 0), 1.6)
+        info = {
+            "blur_need": 0.8, "noise": 0.0, "noisy": False,
+            "portrait": False, "low_contrast": False, "dull": False,
+        }
+        result = _ultra_clarity_finish(softened, info, 0.75)
+
+        before = float(np.mean(np.abs(
+            cv2.Laplacian(cv2.cvtColor(softened, cv2.COLOR_BGR2GRAY), cv2.CV_32F)
+        )))
+        after = float(np.mean(np.abs(
+            cv2.Laplacian(cv2.cvtColor(result, cv2.COLOR_BGR2GRAY), cv2.CV_32F)
+        )))
+        self.assertEqual(result.shape, softened.shape)
+        self.assertGreater(after, before)
+
     def test_ultra_finish_is_more_conservative_for_noisy_portraits(self):
         from enhancement_engine import _ultra_clarity_finish
 
