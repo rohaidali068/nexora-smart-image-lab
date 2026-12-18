@@ -124,6 +124,42 @@ class ProfessionalAdaptiveProcessingTests(unittest.TestCase):
         portrait_change = float(np.mean(np.abs(portrait.astype(np.int16) - source.astype(np.int16))))
         self.assertLess(portrait_change, general_change)
 
+    def test_smart_clarity_finish_adds_bounded_detail_without_changing_size(self):
+        from enhancement_engine import _smart_clarity_finish
+
+        y, x = np.indices((72, 96))
+        source = np.stack(
+            (90 + x // 3, 100 + y // 3, 110 + (x + y) // 6),
+            axis=2,
+        ).clip(0, 255).astype(np.uint8)
+        softened = cv2.GaussianBlur(source, (0, 0), 1.2)
+        info = {"noise": 1.0, "portrait": False, "noisy": False}
+        result = _smart_clarity_finish(softened, info, 0.62)
+
+        self.assertEqual(result.shape, softened.shape)
+        self.assertEqual(result.dtype, np.uint8)
+        self.assertTrue(np.isfinite(result).all())
+        self.assertGreater(
+            float(np.mean(np.abs(result.astype(np.int16) - softened.astype(np.int16)))),
+            0.05,
+        )
+
+    def test_smart_clarity_finish_is_gentler_on_portraits_and_noise(self):
+        from enhancement_engine import _smart_clarity_finish
+
+        rng = np.random.default_rng(2027)
+        source = np.clip(120 + rng.normal(0, 5, (64, 64, 3)), 0, 255).astype(np.uint8)
+        common = {"noise": 10.0, "noisy": True}
+        portrait = _smart_clarity_finish(source, {**common, "portrait": True}, 0.62)
+        general = _smart_clarity_finish(source, {**common, "portrait": False}, 0.62)
+
+        self.assertEqual(portrait.shape, source.shape)
+        self.assertEqual(general.shape, source.shape)
+        self.assertLessEqual(
+            float(np.std(portrait.astype(np.float32))),
+            float(np.std(general.astype(np.float32))) + 0.5,
+        )
+
     def test_smart_enhancement_refines_a_balanced_photo_without_loading_ai(self):
         y, x = np.indices((96, 128))
         pixels = np.stack(
