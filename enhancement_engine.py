@@ -1173,24 +1173,37 @@ def _ultra_clarity_finish(img, info, strength):
     if info.get("dull"):
         img = _saturation(img, 1.035 + 0.045 * s)
 
-    # Threshold fine luminance residuals so sharpening emphasizes real edges
-    # rather than sensor grain. The whole frame is treated uniformly.
+    # Multi-scale luminance detail recovery: a fine layer restores small edges
+    # while a softer layer helps mid-sized structures remain defined after SR.
+    # Both layers are thresholded to avoid turning sensor grain into "detail".
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     luminance = lab[:, :, 0].astype(np.float32)
-    base = cv2.GaussianBlur(luminance, (0, 0), 1.05)
-    residual = luminance - base
+    fine_base = cv2.GaussianBlur(luminance, (0, 0), 0.70)
+    mid_base = cv2.GaussianBlur(luminance, (0, 0), 1.45)
+    fine_residual = luminance - fine_base
+    mid_residual = fine_base - mid_base
     noise = float(np.clip(info.get("noise", 0.0) or 0.0, 0.0, 24.0))
-    threshold = max(1.0, noise * 0.38)
-    detail = np.sign(residual) * np.maximum(np.abs(residual) - threshold, 0.0)
-    amount = 0.78 + 0.34 * s
-    if info.get("portrait"):
-        amount *= 0.82
-    if info.get("noisy"):
-        amount *= 0.68
-    luminance = np.clip(
-        luminance + np.clip(detail, -13.0, 13.0) * amount,
-        0.0, 255.0,
+    fine_threshold = max(1.2, noise * 0.48)
+    mid_threshold = max(1.0, noise * 0.30)
+    fine_detail = np.sign(fine_residual) * np.maximum(
+        np.abs(fine_residual) - fine_threshold, 0.0
     )
+    mid_detail = np.sign(mid_residual) * np.maximum(
+        np.abs(mid_residual) - mid_threshold, 0.0
+    )
+    fine_amount = 0.62 + 0.22 * s
+    mid_amount = 0.30 + 0.12 * s
+    if info.get("portrait"):
+        fine_amount *= 0.78
+        mid_amount *= 0.82
+    if info.get("noisy"):
+        fine_amount *= 0.58
+        mid_amount *= 0.72
+    recovered_detail = (
+        np.clip(fine_detail, -9.0, 9.0) * fine_amount
+        + np.clip(mid_detail, -7.0, 7.0) * mid_amount
+    )
+    luminance = np.clip(luminance + recovered_detail, 0.0, 255.0)
     lab[:, :, 0] = luminance.astype(np.uint8)
     img = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
