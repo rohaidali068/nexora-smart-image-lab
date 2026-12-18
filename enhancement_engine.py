@@ -1167,6 +1167,19 @@ def _ultra_clarity_detail_profile(info, strength):
     )
 
 
+def _ultra_luma_sharpen(img, amount, radius=0.72):
+    """Sharpen only luminance so Ultra Clarity does not create RGB colour halos."""
+    if amount <= 0:
+        return img
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    luminance = lab[:, :, 0]
+    softened = cv2.GaussianBlur(luminance, (0, 0), radius)
+    lab[:, :, 0] = cv2.addWeighted(
+        luminance, 1.0 + float(amount), softened, -float(amount), 0
+    )
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
 def _ultra_clarity_finish(img, info, strength):
     """Natural high-clarity finish used only by Ultra Clarity after AI upscaling."""
     info = info or {}
@@ -1224,8 +1237,8 @@ def _ultra_clarity_finish(img, info, strength):
     lab[:, :, 0] = luminance.astype(np.uint8)
     img = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
-    # Adapt the final edge pass to blur severity; noisy and portrait inputs stay conservative.
-    return _unsharp(img, final_sharp, 0.72)
+    # Luminance-only sharpening avoids coloured halos around high-contrast edges.
+    return _ultra_luma_sharpen(img, final_sharp, 0.72)
 
 
 def _smart_clarity_finish(img, info, strength):
