@@ -28,6 +28,20 @@ class UltraClarityAdaptiveDetailTests(unittest.TestCase):
         self.assertTrue(all(0.0 <= value <= 1.0 for value in values))
         self.assertLessEqual(values[2], 0.32)
 
+
+    def test_final_sharpening_preserves_lab_chroma_channels(self):
+        import cv2
+        import numpy as np
+        from enhancement_engine import _ultra_luma_sharpen
+
+        image = np.zeros((48, 64, 3), dtype=np.uint8)
+        image[:, :32] = (30, 90, 170)
+        image[:, 32:] = (180, 140, 60)
+        before = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+        after_image = _ultra_luma_sharpen(image, 0.22, 0.72)
+        after = cv2.cvtColor(after_image, cv2.COLOR_BGR2LAB)
+        np.testing.assert_array_equal(after[:, :, 1:], before[:, :, 1:])
+
     def test_missing_quality_metadata_uses_safe_defaults(self):
         values = _ultra_clarity_detail_profile({}, 0.75)
         self.assertEqual(len(values), 3)
