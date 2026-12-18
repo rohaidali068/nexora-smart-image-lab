@@ -1779,6 +1779,52 @@ with tab_enhance:
                     else:
                         st.error(f"**AI Processing: Failed** — {rep.get('ai_error') or 'Model unavailable'}; OpenCV fallback used.")
 
+                if rep.get("mode") == config.ULTRA_CLARITY_MODE:
+                    # A transparent, Ultra-only report: show the stages that
+                    # actually ran, without performing extra image processing.
+                    with st.expander("🔍 Ultra Clarity Quality Report", expanded=False):
+                        ai_ran = bool(rep.get("ai_used") and ai_meta)
+                        report_engine = "Real-ESRGAN AI" if ai_ran else "OpenCV fallback"
+                        st.write(f"**Processing engine:** {report_engine}")
+                        st.write(f"**Processing time:** {res.get('secs', 0.0):.1f} seconds")
+                        st.write(
+                            f"**Output dimensions:** {res['after'].width} × "
+                            f"{res['after'].height} px"
+                        )
+                        if ai_ran:
+                            st.write(f"**AI model:** {ai_meta.get('model_file', 'Not reported')}")
+                            st.write(
+                                f"**AI blend strength:** "
+                                f"{ai_meta.get('ai_blend', 'Not reported')}"
+                            )
+                            st.write(
+                                f"**Face regions protected:** "
+                                f"{ai_meta.get('stage1_faces_protected', 0)}"
+                            )
+                            st.write(
+                                f"**Face restoration:** "
+                                f"{ai_meta.get('face_model') or 'Not applied'} "
+                                f"({ai_meta.get('faces_restored', 0)} restored / "
+                                f"{ai_meta.get('faces_detected', 0)} detected)"
+                            )
+                            st.write(
+                                f"**AI deblurring:** "
+                                f"{'Applied' if ai_meta.get('deblur_used') else 'Not required / unavailable'}"
+                            )
+                            if ai_meta.get("gfpgan_note"):
+                                st.caption(ai_meta["gfpgan_note"])
+                            if ai_meta.get("deblur_note"):
+                                st.caption(ai_meta["deblur_note"])
+                        else:
+                            st.caption(
+                                "ONNX AI was unavailable or did not complete; the OpenCV fallback "
+                                "was used. No neural restoration is claimed for this result."
+                            )
+                        st.caption(
+                            "These details describe the processing path and measured output size; "
+                            "they do not guarantee that every lost detail was recovered."
+                        )
+
                 for note in res.get("missing_notes", []):
                     st.warning(note)
 
