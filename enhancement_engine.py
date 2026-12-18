@@ -1143,6 +1143,30 @@ def _ultra_clarity_preclean(img, info):
     return cv2.bilateralFilter(img, d=5, sigmaColor=sigma_color, sigmaSpace=4)
 
 
+def _ultra_clarity_detail_profile(info, strength):
+    """Choose restrained Ultra-only detail recovery from blur, noise and portrait cues."""
+    info = info or {}
+    s = float(np.clip(strength, 0.0, 1.0))
+    blur_need = float(np.clip(info.get("blur_need", 0.35) or 0.0, 0.0, 1.0))
+    detail_gain = 0.88 + 0.30 * blur_need
+    fine_amount = (0.62 + 0.22 * s) * detail_gain
+    mid_amount = (0.30 + 0.12 * s) * (0.90 + 0.24 * blur_need)
+    final_sharp = 0.12 + 0.16 * blur_need + 0.06 * s
+    if info.get("portrait"):
+        fine_amount *= 0.78
+        mid_amount *= 0.82
+        final_sharp *= 0.82
+    if info.get("noisy"):
+        fine_amount *= 0.58
+        mid_amount *= 0.72
+        final_sharp *= 0.72
+    return (
+        float(np.clip(fine_amount, 0.0, 1.0)),
+        float(np.clip(mid_amount, 0.0, 0.75)),
+        float(np.clip(final_sharp, 0.08, 0.32)),
+    )
+
+
 def _ultra_clarity_finish(img, info, strength):
     """Natural high-clarity finish used only by Ultra Clarity after AI upscaling."""
     info = info or {}
@@ -1191,14 +1215,7 @@ def _ultra_clarity_finish(img, info, strength):
     mid_detail = np.sign(mid_residual) * np.maximum(
         np.abs(mid_residual) - mid_threshold, 0.0
     )
-    fine_amount = 0.62 + 0.22 * s
-    mid_amount = 0.30 + 0.12 * s
-    if info.get("portrait"):
-        fine_amount *= 0.78
-        mid_amount *= 0.82
-    if info.get("noisy"):
-        fine_amount *= 0.58
-        mid_amount *= 0.72
+    fine_amount, mid_amount, final_sharp = _ultra_clarity_detail_profile(info, s)
     recovered_detail = (
         np.clip(fine_detail, -9.0, 9.0) * fine_amount
         + np.clip(mid_detail, -7.0, 7.0) * mid_amount
@@ -1207,10 +1224,7 @@ def _ultra_clarity_finish(img, info, strength):
     lab[:, :, 0] = luminance.astype(np.uint8)
     img = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
-    # A restrained final edge pass avoids the halos produced by repeated strong unsharp masks.
-    final_sharp = 0.18 + 0.12 * s
-    if info.get("noisy"):
-        final_sharp *= 0.70
+    # Adapt the final edge pass to blur severity; noisy and portrait inputs stay conservative.
     return _unsharp(img, final_sharp, 0.72)
 
 
