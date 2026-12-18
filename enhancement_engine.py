@@ -1167,16 +1167,21 @@ def _ultra_clarity_detail_profile(info, strength):
     )
 
 
-def _ultra_luma_sharpen(img, amount, radius=0.72):
-    """Sharpen only luminance so Ultra Clarity does not create RGB colour halos."""
-    if amount <= 0:
+def _ultra_luma_sharpen(img, amount, radius=0.72, noise_sigma=0.0):
+    """Apply bounded, noise-aware sharpening to luminance only for Ultra Clarity."""
+    amount = float(np.clip(amount, 0.0, 0.32))
+    if amount <= 0.0:
         return img
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
-    luminance = lab[:, :, 0]
+    luminance = lab[:, :, 0].astype(np.float32)
     softened = cv2.GaussianBlur(luminance, (0, 0), radius)
-    lab[:, :, 0] = cv2.addWeighted(
-        luminance, 1.0 + float(amount), softened, -float(amount), 0
-    )
+    residual = luminance - softened
+    # Ignore weak fluctuations likely to be sensor/compression noise, then
+    # cap the remaining correction to prevent bright/dark ringing at edges.
+    threshold = max(1.0, float(np.clip(noise_sigma, 0.0, 24.0)) * 0.35)
+    detail = np.sign(residual) * np.maximum(np.abs(residual) - threshold, 0.0)
+    correction = np.clip(detail, -10.0, 10.0) * amount
+    lab[:, :, 0] = np.clip(luminance + correction, 0.0, 255.0).astype(np.uint8)
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 
@@ -1238,7 +1243,7 @@ def _ultra_clarity_finish(img, info, strength):
     img = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
     # Luminance-only sharpening avoids coloured halos around high-contrast edges.
-    return _ultra_luma_sharpen(img, final_sharp, 0.72)
+    return _ultra_luma_sharpen(img, final_sharp, 0.72, noise_sigma=noise)
 
 
 def _smart_clarity_finish(img, info, strength):
