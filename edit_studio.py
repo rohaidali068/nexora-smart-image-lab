@@ -818,6 +818,17 @@ def _studio(viewer_builder=None):
     ss.setdefault("ps_bg_choice", "Transparent (PNG)")
     ss.setdefault("ps_bg_hex", "#FFFFFF")
 
+    # Commit the currently visible tool controls before preview/export is built.
+    # This prevents a conditional Streamlit panel from losing its latest values
+    # when the user switches tools or downloads without pressing Apply first.
+    active_before_render = ss.get("ps_active_tool")
+    if active_before_render:
+        active_keys = next(
+            (keys for tool_id, _, keys in TOOLS if tool_id == active_before_render),
+            (),
+        )
+        _save_tool_widget_values(ss, active_keys)
+
     params = current_params()
     _track_history(params)
     edited_prev = _cached_studio_preview(ss, base_prev, params, tag="prev")
@@ -984,20 +995,41 @@ def _studio(viewer_builder=None):
         menu_open = bool(ss.get("ps_tools_menu_open", True))
 
         if st.button("🛠️ All Tools" if active is not None else "🛠️ Tools", key="ps_tools_menu_button", use_container_width=True):
+            if active is not None:
+                active_keys = next(
+                    (keys for tool_id, _, keys in TOOLS if tool_id == active),
+                    (),
+                )
+                _save_tool_widget_values(ss, active_keys)
             ss["ps_active_tool"] = None
             ss["ps_tools_menu_open"] = True
             st.rerun()
 
         if menu_open:
-            st.caption("Choose one tool. Only that tool’s controls will open.")
-            with st.container(border=True):
+            modified_labels = [
+                label for tool_id, label, keys in TOOLS
+                if (
+                    bool(ss.get("ps_ai_applied"))
+                    if tool_id == "ai_restore"
+                    else _tool_modified(keys)
+                )
+            ]
+            if modified_labels:
+                st.success(f"{len(modified_labels)} tool(s) applied — edits are cumulative and included in export.")
+                st.caption("Applied: " + " · ".join(modified_labels))
+            else:
+                st.caption("Choose tools to build your edit. Every applied change is retained in the final image.")
+
+            # A fixed-height container makes the complete tool library scrollable
+            # without pushing the image preview off-screen.
+            with st.container(height=560, border=True):
                 for tool_id, tool_label, tool_keys in TOOLS:
                     modified = (
                         bool(ss.get("ps_ai_applied"))
                         if tool_id == "ai_restore"
                         else _tool_modified(tool_keys)
                     )
-                    badge = " ●" if modified else ""
+                    badge = "  ✓ Applied" if modified else ""
                     if st.button(
                         f"{tool_label}{badge}",
                         key=f"ps_btn_tool_{tool_id}",
@@ -1164,8 +1196,12 @@ def _studio(viewer_builder=None):
                             # Save this tool's live widget values before Streamlit
                             # removes its conditional widget keys on the next rerun.
                             _save_tool_widget_values(ss, tool_keys)
+                            # Keep the full parameter snapshot; applying another tool
+                            # adds to it rather than replacing earlier tool settings.
                             ss["ps_active_tool"] = None
                             ss["ps_tools_menu_open"] = True
+                            _clear_preview_caches(ss)
+                            ss["ps_export"] = None
                             st.rerun()
 
         with st.expander("🗂️ Save / Load Studio Presets (.json)"):
