@@ -983,21 +983,94 @@ def _mode_ultra_clarity(img, s, info=None, ai_will_run=False):
     return _unsharp(img, 0.22 + 0.24 * s, 0.52)
 
 
+def _fast_detail_finish(img, info, strength):
+    """Fast, noise-aware luminance detail recovery with bounded edge changes.
+
+    Uses only small OpenCV operations: no neural models, face cascades, or
+    expensive non-local-means denoising. Portraits and noisy photos are treated
+    conservatively to avoid crunchy skin, halos, and amplified grain.
+    """
+    info = info or {}
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    luminance = lab[:, :, 0].astype(np.float32)
+    base = cv2.GaussianBlur(luminance, (0, 0), 0.95)
+    residual = luminance - base
+
+    try:
+        noise = float(np.clip(info.get("noise", 0.0) or 0.0, 0.0, 24.0))
+    except (TypeError, ValueError):
+        noise = 0.0
+    threshold = max(1.0, noise * 0.48)
+    detail = np.sign(residual) * np.maximum(np.abs(residual) - threshold, 0.0)
+
+    try:
+        need = float(np.clip(info.get("blur_need", 0.35), 0.0, 1.0))
+    except (TypeError, ValueError):
+        need = 0.35
+    amount = 0.28 + 0.34 * need + 0.12 * float(np.clip(strength, 0.0, 1.0))
+    if info.get("portrait"):
+        amount *= 0.72
+    if info.get("noisy"):
+        amount *= 0.62
+
+    # Bound the luminance correction to suppress ringing and prevent grain
+    # from becoming a false detail signal.
+    luminance = np.clip(
+        luminance + np.clip(detail, -8.0, 8.0) * amount, 0.0, 255.0
+    )
+    lab[:, :, 0] = luminance.astype(np.uint8)
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
 def _mode_fast(img, s, info=None):
-    """Lightweight OpenCV-only fast enhancement (seconds on CPU, zero AI models)."""
-    need = info["blur_need"] if info else _blur_need_quick(img)
-    if info and info.get("noisy"):
-        # A small bilateral pass is intentionally retained for Fast mode;
-        # no NLM, AI model, or face cascade is introduced here.
-        img = cv2.bilateralFilter(img, 3, 18, 18)
-    if info and info.get("cast"):
-        img = _gray_world(img, 0.35)
-    img = _auto_contrast(img, strength=0.40)
-    img = _auto_brightness(img)
-    img = _shadows_highlights(img, 0.22 + 0.22 * s, 0.12)
-    img = _clahe(img, 0.75 + 0.65 * s)
-    img = _vibrance(img, 0.18 + 0.20 * s)
-    return _unsharp(img, 0.25 + 0.55 * need + 0.18 * s, 1.15)
+    """Lightweight adaptive OpenCV-only enhancement; never loads AI models."""
+    info = info or {}
+    try:
+        need = float(np.clip(info.get("blur_need", _blur_need_quick(img)), 0.0, 1.0))
+    except (TypeError, ValueError):
+        need = _blur_need_quick(img)
+
+    if info.get("noisy"):
+        # Tiny edge-preserving cleanup only; Fast mode avoids NLM and AI.
+        filtered = cv2.bilateralFilter(img, 3, 16, 16)
+        img = _blend(img, filtered, 0.16)
+        del filtered
+
+    if info.get("cast"):
+        img = _gray_world(img, 0.30)
+
+    # Avoid stretching already well-balanced photos; correct flat images more.
+    if info.get("low_contrast"):
+        img = _auto_contrast(img, strength=0.38)
+    else:
+        img = _auto_contrast(img, low=0.8, high=99.2, strength=0.16)
+
+    brightness = float(info.get("brightness", 128.0) or 128.0)
+    if info.get("dark") or brightness < 112.0:
+        img = _auto_brightness(img, target=126)
+    elif info.get("bright") and not info.get("blown"):
+        # A very small gamma reduction protects the overall tonal balance.
+        img = _auto_brightness(img, target=124)
+
+    shadow = 0.20 + 0.20 * float(np.clip(s, 0.0, 1.0))
+    highlight = 0.20 if info.get("blown") else 0.08
+    img = _shadows_highlights(img, shadow, highlight)
+
+    clahe_clip = 0.48 + 0.42 * float(np.clip(s, 0.0, 1.0))
+    if info.get("portrait"):
+        clahe_clip *= 0.78
+    if info.get("noisy"):
+        clahe_clip *= 0.72
+    img = _clahe(img, clahe_clip, grid=10)
+
+    vibrance = 0.12 + 0.16 * float(np.clip(s, 0.0, 1.0))
+    if info.get("dull"):
+        vibrance += 0.06
+    if info.get("portrait"):
+        vibrance *= 0.82
+    img = _vibrance(img, vibrance)
+
+    return _fast_detail_finish(img, info, s)
 
 
 def _mode_hd(img, s, info=None):
@@ -1566,7 +1639,9 @@ def enhance_image(
                 bgr = _remini_color_detail(bgr, info, s)
 
     if is_fast:
-        bgr = _finish(bgr, scale, clarity * 0.55, highlights, vividness, skin=None, ai_used=False)
+        # Fast mode already applies its own adaptive detail pass above; keep
+        # the shared finishing pass lighter to avoid double-sharpening.
+        bgr = _finish(bgr, scale, clarity * 0.36, highlights, vividness, skin=None, ai_used=False)
     else:
         skin = _skin_mask(bgr) if face_fix else None
         bgr = _finish(
