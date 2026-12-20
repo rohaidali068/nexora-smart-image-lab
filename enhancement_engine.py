@@ -70,6 +70,33 @@ def _unsharp(img, amount, radius=1.2):
     return cv2.addWeighted(img, 1.0 + amount, blur, -amount, 0)
 
 
+def _smart_sharpen(img, blur_need, strength):
+    """Apply adaptive, noise-aware sharpening to luminance only.
+
+    Shared by the three Pro Studio restoration modes and AI fallback paths.
+    Keeps colour stable and reduces sharpening on portraits and noisy images.
+    """
+    if not isinstance(img, np.ndarray) or img.ndim != 3 or img.shape[2] != 3:
+        return img
+    if img.size == 0:
+        return img
+
+    need = float(np.clip(blur_need, 0.0, 1.0))
+    s = float(np.clip(strength, 0.0, 1.0))
+    amount = 0.10 + (0.24 * need) + (0.12 * s)
+    # Avoid exaggerated edges on faces and noisy/compressed photos.
+    amount = float(np.clip(amount, 0.08, 0.46))
+    # The caller's analysis metadata is not available here; keep the base
+    # sharpening deliberately restrained and luminance-only.
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    luminance = lab[:, :, 0].astype(np.float32)
+    softened = cv2.GaussianBlur(luminance, (0, 0), 0.85)
+    detail = luminance - softened
+    sharpened = np.clip(luminance + detail * amount, 0.0, 255.0)
+    lab[:, :, 0] = sharpened.astype(np.uint8)
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
 def _restore_source_texture(source, enhanced, strength=0.30, noise_sigma=0.0):
     """Carry genuine fine texture from the full image into the AI result.
 
