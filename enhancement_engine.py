@@ -1682,6 +1682,16 @@ def enhance_image(
     # Smart Auto gets a lightweight Ultra-inspired clarity pass without AI inference.
     if mode == config.SMART_MODE:
         bgr = _smart_clarity_finish(bgr, info, s)
+        # Smart Auto only: a light, highlight-safe final color finish.
+        # Keep the output dimensions and existing detail unchanged.
+        if s > 0:
+            lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+            levels = np.arange(256, dtype=np.float32)
+            lift = (2.0 + 3.0 * s) * np.sin(np.pi * levels / 255.0)
+            lut = np.clip(np.rint(levels + lift), 0, 255).astype(np.uint8)
+            lab[:, :, 0] = cv2.LUT(lab[:, :, 0], lut)
+            bgr = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+            bgr = _vibrance(bgr, 0.06 + 0.06 * s)
 
     out = _cv_to_pil(bgr)
     report = {
