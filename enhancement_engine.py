@@ -598,7 +598,6 @@ def compare_image_quality(before, after):
             else cv2.INTER_LANCZOS4
         )
         after_bgr = cv2.resize(after_bgr, (width, height), interpolation=interpolation)
-
     def measure(image):
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         sharpness = float(cv2.Laplacian(gray, cv2.CV_32F).var())
@@ -1197,8 +1196,7 @@ def _mode_professional(img, s, info=None, ai_will_run=False):
     if info.get("noisy"):
         denoise_amount += 0.10
     img = _denoise(img, denoise_amount)
-    img = _auto_contrast(img, strength=0.38)
-    img = _clahe(img, 0.68 + 0.48 * adaptive_s)
+    img = _auto_contrast(img, strength=0.38)    img = _clahe(img, 0.68 + 0.48 * adaptive_s)
     sharpen = 0.26 + 0.26 * need + 0.08 * adaptive_s
     if info.get("portrait"):
         sharpen *= 0.68
@@ -1682,8 +1680,8 @@ def enhance_image(
     # Smart Auto gets a lightweight Ultra-inspired clarity pass without AI inference.
     if mode == config.SMART_MODE:
         bgr = _smart_clarity_finish(bgr, info, s)
-        # Smart Auto only: a light, highlight-safe final color finish.
-        # Keep the output dimensions and existing detail unchanged.
+        # Smart Auto only: a light, highlight-safe final colour finish.
+        # Keep the output dimensions and recovered detail unchanged.
         if s > 0:
             lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
             levels = np.arange(256, dtype=np.float32)
@@ -1692,6 +1690,22 @@ def enhance_image(
             lab[:, :, 0] = cv2.LUT(lab[:, :, 0], lut)
             bgr = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
             bgr = _vibrance(bgr, 0.06 + 0.06 * s)
+
+            # Add a gentle global saturation lift after Smart Auto enhancement.
+            # Adapt the boost to the existing colour level so vivid photos do
+            # not become oversaturated; portraits receive a softer adjustment.
+            hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+            mean_saturation = float(hsv[:, :, 1].mean())
+            del hsv
+            if mean_saturation >= 150.0:
+                saturation_boost = 1.025 + 0.015 * s
+            elif mean_saturation >= 115.0:
+                saturation_boost = 1.05 + 0.02 * s
+            else:
+                saturation_boost = 1.10 + 0.035 * s
+            if info.get("portrait"):
+                saturation_boost = 1.0 + (saturation_boost - 1.0) * 0.72
+            bgr = _saturation(bgr, saturation_boost)
 
     out = _cv_to_pil(bgr)
     report = {
