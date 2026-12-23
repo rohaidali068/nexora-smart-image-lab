@@ -1196,7 +1196,8 @@ def _mode_professional(img, s, info=None, ai_will_run=False):
     if info.get("noisy"):
         denoise_amount += 0.10
     img = _denoise(img, denoise_amount)
-    img = _auto_contrast(img, strength=0.38)    img = _clahe(img, 0.68 + 0.48 * adaptive_s)
+    img = _auto_contrast(img, strength=0.38)
+    img = _clahe(img, 0.68 + 0.48 * adaptive_s)
     sharpen = 0.26 + 0.26 * need + 0.08 * adaptive_s
     if info.get("portrait"):
         sharpen *= 0.68
