@@ -316,6 +316,49 @@ def _enhance_faces(img, faces, smooth=0.05, sharp=0.35):
     return out, len(faces)
 
 
+def _smart_auto_face_brightness(img, strength=1.0):
+    """Gently lift face luminance only in Smart Auto; leave the background unchanged."""
+    faces = _detect_faces(img)
+    if not faces:
+        return img
+
+    out = img.copy()
+    height, width = img.shape[:2]
+    amount = float(np.clip(strength, 0.0, 1.0))
+    for (x, y, fw, fh) in faces:
+        # Slightly expand the detected face box, then feather an oval mask so
+        # the brightness transition blends naturally into nearby pixels.
+        pad_x = int(fw * 0.10)
+        pad_y = int(fh * 0.12)
+        x0, y0 = max(0, x - pad_x), max(0, y - pad_y)
+        x1, y1 = min(width, x + fw + pad_x), min(height, y + fh + pad_y)
+        roi = out[y0:y1, x0:x1]
+        if roi.size == 0:
+            continue
+
+        rh, rw = roi.shape[:2]
+        mask = np.zeros((rh, rw), dtype=np.float32)
+        cv2.ellipse(
+            mask,
+            (rw // 2, rh // 2),
+            (max(1, int(rw * 0.47)), max(1, int(rh * 0.48))),
+            0, 0, 360, 1.0, -1,
+        )
+        blur_size = max(3, (int(min(rw, rh) * 0.12) | 1))
+        mask = cv2.GaussianBlur(mask, (blur_size, blur_size), 0)
+
+        lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB)
+        luminance = lab[:, :, 0].astype(np.float32)
+        # Prioritize darker facial areas and protect already-bright highlights.
+        lift = (6.5 * amount) * np.power(1.0 - luminance / 255.0, 1.25)
+        lab[:, :, 0] = np.clip(
+            luminance + lift * mask, 0.0, 255.0
+        ).astype(np.uint8)
+        out[y0:y1, x0:x1] = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+    return out
+
+
 def _skin_mask(bgr):
     h, w = bgr.shape[:2]
     r = 520.0 / max(h, w)
@@ -1707,6 +1750,8 @@ def enhance_image(
             if info.get("portrait"):
                 saturation_boost = 1.0 + (saturation_boost - 1.0) * 0.72
             bgr = _saturation(bgr, saturation_boost)
+            # Smart Auto only: gently brighten detected faces, not the whole photo.
+            bgr = _smart_auto_face_brightness(bgr, strength=1.0)
 
     out = _cv_to_pil(bgr)
     report = {
