@@ -316,6 +316,30 @@ def _enhance_faces(img, faces, smooth=0.05, sharp=0.35):
     return out, len(faces)
 
 
+def _smart_auto_tone_finish(img, strength=1.0, info=None):
+    """Balance Smart Auto exposure, protect highlights and add natural contrast."""
+    info = info or {}
+    s = float(np.clip(strength, 0.0, 1.0))
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    luminance = lab[:, :, 0].astype(np.float32)
+    median_luma = float(np.median(luminance))
+    if median_luma < 112.0:
+        exposure = 3.0 + 2.0 * s
+    elif median_luma < 126.0:
+        exposure = 1.5 + 1.5 * s
+    elif median_luma > 184.0:
+        exposure = -2.5
+    else:
+        exposure = 0.5
+    contrast = 1.13 + 0.035 * s
+    if info.get("portrait"):
+        contrast = 1.08 + 0.02 * s
+    luminance = 128.0 + (luminance - 128.0) * contrast + exposure
+    highlight = np.clip((luminance - 205.0) / 50.0, 0.0, 1.0)
+    luminance -= 10.0 * highlight * highlight
+    lab[:, :, 0] = np.clip(luminance, 0.0, 255.0).astype(np.uint8)
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
 def _smart_auto_face_brightness(img, strength=1.0):
     """Gently lift face luminance only in Smart Auto; leave the background unchanged."""
     faces = _detect_faces(img)
@@ -1724,15 +1748,10 @@ def enhance_image(
     # Smart Auto gets a lightweight Ultra-inspired clarity pass without AI inference.
     if mode == config.SMART_MODE:
         bgr = _smart_clarity_finish(bgr, info, s)
-        # Smart Auto only: a light, highlight-safe final colour finish.
-        # Keep the output dimensions and recovered detail unchanged.
+        # Smart Auto only: correct exposure, protect bright highlights and
+        # add natural midtone contrast without crushing shadows.
         if s > 0:
-            lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
-            levels = np.arange(256, dtype=np.float32)
-            lift = (2.0 + 3.0 * s) * np.sin(np.pi * levels / 255.0)
-            lut = np.clip(np.rint(levels + lift), 0, 255).astype(np.uint8)
-            lab[:, :, 0] = cv2.LUT(lab[:, :, 0], lut)
-            bgr = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+            bgr = _smart_auto_tone_finish(bgr, strength=s, info=info)
             bgr = _vibrance(bgr, 0.06 + 0.06 * s)
 
             # Add a gentle global saturation lift after Smart Auto enhancement.
